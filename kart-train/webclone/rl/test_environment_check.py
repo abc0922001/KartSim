@@ -60,6 +60,28 @@ class EnvironmentCheckTest(unittest.TestCase):
         self.assertTrue(any(row["name"] == "本机 worker" for row in result["items"]))
         self.assertEqual(result["setup"], "[好] mock setup")
 
+    def test_live_resource_index_takes_precedence_over_snapshot_manifest(self):
+        import mirror
+        sha = "a" * 64
+        self.setup.MANIFEST.write_text(
+            f'{{"files": [{{"name": "old.rho", "size": 1, "sha256": "{sha}"}}]}}', "utf-8")
+        (self.setup.SITE / "__p3553" / "resources").write_text(
+            f'{{"files": [{{"name": "season_catalog.rho", "size": 2, "sha256": "{sha}"}}]}}', "utf-8")
+        files, source = mirror.manifest_files(self.setup.SITE, self.setup.MANIFEST)
+        self.assertEqual([entry["name"] for entry in files], ["season_catalog.rho"])
+        self.assertEqual(Path(source), self.setup.SITE / "__p3553" / "resources")
+        # Corrupt live index falls back to the checked-in snapshot.
+        (self.setup.SITE / "__p3553" / "resources").write_text("{broken", "utf-8")
+        files, source = mirror.manifest_files(self.setup.SITE, self.setup.MANIFEST)
+        self.assertEqual([entry["name"] for entry in files], ["old.rho"])
+        self.assertEqual(Path(source), self.setup.MANIFEST)
+        # Path traversal entry in live index is rejected and falls back.
+        (self.setup.SITE / "__p3553" / "resources").write_text(
+            f'{{"files": [{{"name": "../evil.rho", "size": 2, "sha256": "{sha}"}}]}}', "utf-8")
+        files, source = mirror.manifest_files(self.setup.SITE, self.setup.MANIFEST)
+        self.assertEqual([entry["name"] for entry in files], ["old.rho"])
+        self.assertEqual(Path(source), self.setup.MANIFEST)
+
 
 if __name__ == "__main__":
     unittest.main()

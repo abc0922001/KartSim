@@ -241,14 +241,18 @@ def page_ok(path):
     return True
 
 
+def manifest_files():
+    return mirror_tool.manifest_files(SITE, MANIFEST)
+
+
 def mirror():
-    wanted = json.loads(MANIFEST.read_text("utf-8"))["files"]
     packs = SITE / "p3553"
 
     def missing():
+        wanted, _ = manifest_files()
         wrong = [f["name"] for f in wanted if not (packs / f["name"]).is_file() or (packs / f["name"]).stat().st_size != f["size"]]
         page = [name for name in ("index.html", "__p3553/archive-index", "__p3553/resources") if not page_ok(SITE / name)]
-        return wrong, page
+        return wanted, wrong, page
 
     def missing_assets():
         """Page assets discovered by mirror.py, which setup must not silently skip."""
@@ -261,7 +265,7 @@ def mirror():
             return []
         return [ref for ref in refs if not mirror_tool.ok(ref) or mirror_tool.is_html_error(ref)]
 
-    wrong, page = missing()
+    wanted, wrong, page = missing()
     assets = missing_assets()
     if (wrong or page or assets) and not CHECK_ONLY:
         size = sum(f["size"] for f in wanted if f["name"] in set(wrong)) / 1073741824
@@ -271,9 +275,11 @@ def mirror():
         if page or assets:
             shown([sys.executable, str(HERE / "mirror.py"), "sync"], HERE)
             shown([sys.executable, str(HERE / "mirror.py"), "binaries"], HERE)
+            # Re-read the manifest after syncing so newly published season/update packs download in the same run.
+            wanted, wrong, page = missing()
         if wrong:
             shown([sys.executable, str(HERE / "fetch_packs.py")], HERE)
-        wrong, page = missing()
+        wanted, wrong, page = missing()
         assets = missing_assets()
     if not wrong and not page and not assets:
         say("好", f"资源镜像 webclone/site：{len(wanted)} 个资源包都在，大小都对（本工具下载的已逐个校验内容；从别处复制来的，要逐个校验请运行 python webclone/verify.py）")

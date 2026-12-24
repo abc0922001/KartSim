@@ -22,8 +22,13 @@ import urllib.parse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+import mirror as mirror_tool
+
 MANIFEST = os.path.join(ROOT, "probe2", "___p3553_resources.json")
-TARGET = os.path.join(ROOT, "site", "p3553")
+SITE = os.path.join(ROOT, "site")
+TARGET = os.path.join(SITE, "p3553")
 SRC_KARTWEB = "https://kartweb.app/p3553/"
 SRC_LFS = "https://media.githubusercontent.com/media/kbl13350/KartSim/main/mirror/p3553/"
 SOURCES = {"kartweb.app": SRC_KARTWEB, "GitHub LFS": SRC_LFS, "gh-proxy.com": "https://gh-proxy.com/" + SRC_LFS}
@@ -119,8 +124,8 @@ def main():
     if workers < 1:
         raise SystemExit("--workers 必须至少为 1")
 
-    with open(MANIFEST, encoding="utf-8") as manifest:
-        files = json.load(manifest)["files"]
+    files, source = mirror_tool.manifest_files(SITE, MANIFEST)
+    log(f"清单来源：{source}（共 {len(files)} 个文件）")
     os.makedirs(TARGET, exist_ok=True)
 
     todo = []

@@ -9,8 +9,13 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+import mirror as mirror_tool
+
 MANIFEST = os.path.join(ROOT, "probe2", "___p3553_resources.json")
-TARGET = os.path.join(ROOT, "site", "p3553")
+SITE = os.path.join(ROOT, "site")
+TARGET = os.path.join(SITE, "p3553")
 
 
 def sha256_file(p: str) -> str:
@@ -34,7 +39,8 @@ def check(f):
 
 
 def main():
-    files = json.load(open(MANIFEST, encoding="utf-8"))["files"]
+    files, source = mirror_tool.manifest_files(SITE, MANIFEST)
+    print(f"manifest : {source} ({len(files)} files)")
     stats = {"ok": 0, "missing": 0, "size": 0, "hash": 0}
     bad = []
     total = 0

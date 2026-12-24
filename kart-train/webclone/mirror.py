@@ -58,6 +58,37 @@ def log(*a):
     print(*a, flush=True)
 
 
+def _read_manifest(path):
+    """Parse and validate a resources manifest; raise ValueError/OSError on invalid data."""
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list) or not files:
+        raise ValueError("manifest missing non-empty files list")
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise ValueError("manifest entry must be an object")
+        name, size, sha = entry.get("name"), entry.get("size"), entry.get("sha256")
+        if (not isinstance(name, str) or not name or name != os.path.basename(name)
+                or "/" in name or "\\" in name or name in (".", "..")):
+            raise ValueError(f"invalid manifest filename: {name!r}")
+        if type(size) is not int or size < 0:
+            raise ValueError(f"invalid manifest size for {name!r}")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
+            raise ValueError(f"invalid manifest sha256 for {name!r}")
+    return files
+
+
+def manifest_files(site=SITE, fallback=None):
+    """Prefer the live mirrored __p3553/resources index, falling back to the checked-in snapshot."""
+    live = os.path.join(os.fspath(site), "__p3553", "resources")
+    fallback = os.fspath(fallback) if fallback is not None else os.path.join(ROOT, "probe2", "___p3553_resources.json")
+    try:
+        return _read_manifest(live), live
+    except (OSError, ValueError):
+        return _read_manifest(fallback), fallback
+
+
 def ext_of(p: str) -> str:
     return os.path.splitext(p.split("?")[0].lower())[1]
 

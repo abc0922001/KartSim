@@ -75,7 +75,7 @@ def _placed(root, setup):
 
 def _mirror(root, setup):
     try:
-        wanted = json.loads(setup.MANIFEST.read_text("utf-8"))["files"]
+        wanted = setup.manifest_files()[0] if hasattr(setup, "manifest_files") else json.loads(setup.MANIFEST.read_text("utf-8"))["files"]
         packs = setup.SITE / "p3553"
         wrong = [entry for entry in wanted if not (packs / entry["name"]).is_file()
                  or (packs / entry["name"]).stat().st_size != entry["size"]]
