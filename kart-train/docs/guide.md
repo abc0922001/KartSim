@@ -42,7 +42,7 @@ python webclone/verify.py               # 逐个校验，全对会写 ALL MATCH
 
 它会做这些事，每一步都打印 `[好]` 或 `[缺]`：
 
-1. 自动检测显卡，在项目的 `.venv` 安装并验证 numpy 和 Torch，不动系统 Python。有可用 NVIDIA 显卡及驱动就装 CUDA 版；AMD 或无 NVIDIA 驱动使用 CPU 版。下载自动选择快镜像，无须手选 Torch 版本、Python 路径或安装 CUDA Toolkit。本机训练直接复用这份环境。
+1. 本机 fork 默认通过 `uv`（`pyproject.toml`、`.python-version` 固定 Python 3.11、`uv.lock`）在项目的 `.venv` 安装并验证 `numpy>=1.26` 和 `torch>=2.7,<3`（Windows/Linux 默认走官方 `https://download.pytorch.org/whl/cu128`，macOS 走 PyPI），不动系统 Python。找不到 `uv` 时直接报错并提示安装，不会静默改用系统 Python 或降级成 CPU 版 Torch。本机训练（`local-worker`）直接复用这份 `.venv`。日常指令：`uv sync --locked` 同步环境、`uv lock --check` 检查锁定档、`uv run ...` 运行脚本、`setup.bat --check` 检查整体状态。无 CUDA 显卡、旧架构/旧驱动或需要国内镜像时，请显式执行 `setup.bat --pip`（或设置 `KART_PYTHON_MANAGER=pip`）改走既有 `pip`/镜像 fallback。
 2. 准备网页版的源码，放到 `webclone/KartSim-src`，并打上这个项目对它的几处改动（`webclone/upstream/*.patch`）。在 KartSim 仓库里（本项目是其中的 `kart-train/`），源码直接取同仓库的 `client/`：复制成一份构建副本，`client/` 本身不会被改动；`client/` 的文件有变化时，这一步会自动重新同步，并清掉用旧源码打包出来的训练环境、赛道和 AI 页面，后面的步骤会重新生成。把 `kart-train/` 单独拿出去用时，改为从 github.com/kbl13350/KartSim 下载固定版本的 `client` 文件夹：不需要 Git，GitHub 和几个国内加速地址同时测速，从最快的下，失败自动换下一个，断了重跑会接着下；下完按那个版本逐个文件核对内容。
 3. 在源码里装 npm 包。
 4. 下载游戏资源：网页文件和约 4.5 GB 资源包，几个来源测速选快的，每个文件按 sha256 校验；已下好的跳过，断了接着下。
@@ -275,7 +275,7 @@ python webclone/run_tests.py
 
 脚本优先使用项目自带的 Node.js；没有时再查找系统 PATH。只运行部分测试组时，用逗号分隔组名，例如 `python webclone/run_tests.py --only rl,farm`。用 `python webclone/run_tests.py --list` 查看组名；调试测试时可加 `--skip-check` 跳过最后的 `setup_env.py --check`。任一组失败时脚本会以失败状态退出。
 
-安装器和 worker 均使用阿里云普通依赖源；Torch 的版本索引和安装包都走上海交大镜像，南京镜像备用，不需要连接 PyTorch 官方源。根据实际使用的 Python 版本和系统选择兼容安装包，并核对镜像索引中的 SHA-256。索引连接超时或持续下载速度不超过 1 MiB/s 自动换源。两个镜像都失败时：有 NVIDIA 显卡的电脑明确报错（通用源没有对应的 CUDA 12.8 包，不会悄悄装成 CPU 版）；没有 NVIDIA 显卡的电脑改从阿里云普通依赖源用 pip 安装 CPU 版 Torch，慢一些但能装上。CUDA 使用 12.8，无须另装 CUDA Toolkit。
+本机 fork 的 `uv` 模式默认使用 `pyproject.toml` 中声明的官方 `https://download.pytorch.org/whl/cu128`（`explicit = true`）与 PyPI。显式 `pip` fallback（`KART_PYTHON_MANAGER=pip` / `setup_env.py --pip`）以及**未迁移至 `uv` 的远程 worker（`farm`）**仍沿用原有流程：阿里云普通依赖源；Torch 的版本索引和安装包走上海交大镜像，南京镜像备用，不需要连接 PyTorch 官方源。根据实际使用的 Python 版本和系统选择兼容安装包，并核对镜像索引中的 SHA-256。索引连接超时或持续下载速度不超过 1 MiB/s 自动换源。两个镜像都失败时：有 NVIDIA 显卡的电脑明确报错（通用源没有对应的 CUDA 12.8 包，不会悄悄装成 CPU 版）；没有 NVIDIA 显卡的电脑改从阿里云普通依赖源用 pip 安装 CPU 版 Torch，慢一些但能装上。CUDA 使用 12.8，无须另装 CUDA Toolkit。
 
 游戏前端源码压缩包（约 250 MB）下载中途断线时，会在同一个来源上从断点续传，最多连续 5 次，每次都要比上次多下到一些内容才继续；续不动再换下一个来源。
 

@@ -330,14 +330,20 @@ def resolve_torch(python, mirror, flavor):
     say(f"读取 Torch 镜像索引：{index}")
     with open_torch_mirror(index) as response:
         Links().feed(response.read().decode("utf-8"))
-    # pip is already installed in the managed venv. Its vendored packaging needs
-    # no extra download and knows this interpreter's ABI/platform compatibility.
+    # Prefer standalone packaging when present; fall back to pip's vendored copy
+    # so remote workers need no extra download while uv venvs without pip stay decoupled.
     selector = '''
 import json, platform, sys
-from pip._vendor.packaging.tags import sys_tags
-from pip._vendor.packaging.utils import parse_wheel_filename
-from pip._vendor.packaging.version import Version
-from pip._vendor.packaging.specifiers import SpecifierSet
+try:
+    from packaging.tags import sys_tags
+    from packaging.utils import parse_wheel_filename
+    from packaging.version import Version
+    from packaging.specifiers import SpecifierSet
+except ImportError:
+    from pip._vendor.packaging.tags import sys_tags
+    from pip._vendor.packaging.utils import parse_wheel_filename
+    from pip._vendor.packaging.version import Version
+    from pip._vendor.packaging.specifiers import SpecifierSet
 tags = {tag: rank for rank, tag in enumerate(sys_tags())}
 choices = []
 for row in json.load(sys.stdin):
@@ -427,44 +433,173 @@ def download_torch(python, folder, gpu):
     raise RuntimeError("Torch 镜像均未满足下载要求：" + "；".join(errors))
 
 
-def prepare_python(folder, *, in_place=False, reuse_current=True):
+def find_uv():
+    return shutil.which("uv")
+
+
+def uv_missing_message():
+    return ("找不到 uv，请先安装 uv（https://docs.astral.sh/uv/getting-started/installation/ ；"
+            "Windows：winget install --id=astral-sh.uv -e 或 "
+            'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"）。'
+            "如要显式改用旧版 pip/镜像安装，请设置 KART_PYTHON_MANAGER=pip 或传 --pip。")
+
+
+def resolve_python_manager(folder, *, in_place=False, manager=None):
+    """Choose uv or pip deterministically without silent fallback between them."""
+    requested = (manager if manager is not None else os.environ.get("KART_PYTHON_MANAGER", "")).strip().lower() or "auto"
+    if requested not in ("auto", "uv", "pip"):
+        raise RuntimeError(f"不认识的 KART_PYTHON_MANAGER={requested!r}；可选：auto、uv、pip。")
+    if in_place:
+        if requested == "uv":
+            raise RuntimeError("uv 模式固定管理 <project>/.venv，不能与 --no-venv 同时使用。")
+        return "pip"
+    if requested == "pip":
+        return "pip"
+    has_project = (Path(folder) / "pyproject.toml").is_file()
+    if requested == "uv":
+        if not has_project:
+            raise RuntimeError(f"已指定 uv 模式，但找不到 {Path(folder) / 'pyproject.toml'}。")
+        return "uv"
+    return "uv" if has_project else "pip"
+
+
+def uv_env():
+    """Keep uv scoped to <project>/.venv even if the caller has another venv active."""
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    env.pop("UV_PROJECT_ENVIRONMENT", None)
+    return env
+
+
+def uv_env_synced(uv, folder):
+    """Check uv.lock and .venv consistency without hitting the network or mutating files."""
+    folder = Path(folder).resolve()
+    if not (folder / "pyproject.toml").is_file():
+        return False, f"缺少 {folder / 'pyproject.toml'}"
+    if not (folder / "uv.lock").is_file():
+        return False, f"缺少 {folder / 'uv.lock'}，请先运行 uv lock 生成锁定文件"
+    env = uv_env()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # In uv 0.8.x, `sync --locked --check` re-resolves instead of reporting lock drift;
+    # run `lock --check --offline` first to catch pyproject.toml/uv.lock mismatch explicitly.
+    for command in (
+        [uv, "lock", "--check", "--offline", "--no-python-downloads"],
+        [uv, "sync", "--locked", "--check", "--offline", "--no-python-downloads"],
+    ):
+        try:
+            result = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=60, creationflags=flags)
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, str(error)
+        if result.returncode != 0:
+            return False, (result.stdout + result.stderr).strip()
+    return True, ""
+
+
+def has_pip(executable):
+    try:
+        result = subprocess.run([str(executable), "-m", "pip", "--version"], capture_output=True, text=True,
+                                timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _valid_probe(executable, info):
+    if not info:
+        return False
+    reported = info.get("python")
+    return not reported or Path(reported).resolve() == Path(executable).resolve()
+
+
+def _probe_failure_detail(info):
+    if not info:
+        return ""
+    return (f"（torch.cuda.is_available={info.get('cuda_available')}, "
+            f"Torch CUDA={info.get('cuda_version') or '无'}, "
+            f"GPU={info.get('gpu') or '未识别'}"
+            + (f", 初始化错误={info['cuda_error']}" if info.get("cuda_error") else "")
+            + (f", 实测错误={info['test_error']}" if info.get("test_error") else "")
+            + "）")
+
+
+def prepare_python_uv(folder, gpu):
+    """Synchronize <folder>/.venv strictly with uv.lock and validate CUDA when supported."""
+    folder = Path(folder).resolve()
+    uv = find_uv()
+    if not uv:
+        raise RuntimeError(uv_missing_message())
+    if not (folder / "pyproject.toml").is_file():
+        raise RuntimeError(f"找不到 {folder / 'pyproject.toml'}，无法使用 uv 同步环境。")
+    if not (folder / "uv.lock").is_file():
+        raise RuntimeError(f"找不到 {folder / 'uv.lock'}，请先在 {folder} 运行 uv lock 生成锁定文件。")
+    target = runtime_python(folder)
+    synced, _ = uv_env_synced(uv, folder)
+    reinstall_torch = False
+    if synced and target.exists():
+        info = probe_python(target)
+        if _valid_probe(target, info) and (not gpu or (info["device"] == "cuda" and info.get("cuda_ok", True))):
+            return info
+        reinstall_torch = bool(gpu and (not info or info["device"] != "cuda" or not info.get("cuda_ok", True)))
+    say(f"正在使用 uv 同步 {'GPU' if gpu else 'CPU'} 训练环境：{target}")
+    command = [uv, "sync", "--locked"]
+    if reinstall_torch:
+        command += ["--reinstall-package", "torch"]
+    result = subprocess.run(command, cwd=folder, env=uv_env(), stdin=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise RuntimeError(f"uv 训练环境同步失败（退出码 {result.returncode}），请查看上面的输出后重试；"
+                           "不会自动退回系统 Python 或 pip（如需旧版 pip/镜像，请显式设置 KART_PYTHON_MANAGER=pip）。")
+    say("uv 同步完成，正在执行 CUDA/CPU 实测校验…")
+    info = probe_python(target)
+    if not _valid_probe(target, info) or (gpu and (info["device"] != "cuda" or not info.get("cuda_ok", True))):
+        raise RuntimeError("训练环境安装后未通过设备实测"
+                           + _probe_failure_detail(info)
+                           + "，暂停接任务；请查看 python-setup.log。")
+    return info
+
+
+def prepare_python(folder, *, in_place=False, reuse_current=True, manager=None):
     """Install an isolated worker runtime; never silently train on CPU on an NVIDIA host."""
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=True)
+    selected_manager = resolve_python_manager(folder, in_place=in_place, manager=manager)
     target = Path(sys.executable) if in_place else runtime_python(folder)
     gpu = cuda_supported()
     if nvidia_present() and not gpu:
         say("检测到 NVIDIA 显卡，但当前 CUDA Torch 不满足显卡计算能力或驱动版本要求，将使用 CPU 训练环境。")
-    configured = os.environ.get("KART_FARM_CUDA_PYTHON") if reuse_current else None
+    override = os.environ.get("KART_FARM_CUDA_PYTHON")
+    configured = override if reuse_current else None
     if configured:
         info = probe_python(configured)
         if (not info or (info.get("python") and Path(info["python"]).resolve() != Path(configured).resolve())
                 or info.get("device") != "cuda"):
             raise RuntimeError("KART_FARM_CUDA_PYTHON 指定的环境不能运行 CUDA，请修正或清除此变量。")
         return info
-
-    def valid_probe(executable, info):
-        if not info:
-            return False
-        reported = info.get("python")
-        return not reported or Path(reported).resolve() == Path(executable).resolve()
+    if override and selected_manager == "uv":
+        say("提示：uv 模式下 setup 将管理项目 .venv，已忽略 KART_FARM_CUDA_PYTHON（如需使用外部 CUDA Python，请清除该变量或改用 worker 复用模式）。")
+    if selected_manager == "uv":
+        return prepare_python_uv(folder, gpu)
 
     if target.exists():
         info = probe_python(target)
-        if valid_probe(target, info) and (not gpu or info["device"] == "cuda"):
+        if _valid_probe(target, info) and (not gpu or (info["device"] == "cuda" and info.get("cuda_ok", True))):
             return info
     # The full installer prepares <project>/.venv. Local workers reuse that
     # validated environment instead of downloading another CUDA wheel.
     project = Path(__file__).resolve().parents[2]
     project_python = runtime_python(project)
-    if (reuse_current and folder.name == "local-worker" and project_python != target and project_python.exists()
+    if (reuse_current and folder.name == "local-worker" and project_python != target
             and (project / "webclone" / "setup_env.py").is_file()):
-        info = probe_python(project_python)
-        if valid_probe(project_python, info) and (not gpu or info["device"] == "cuda"):
-            return info
+        if project_python.exists():
+            info = probe_python(project_python)
+            if _valid_probe(project_python, info) and (not gpu or (info["device"] == "cuda" and info.get("cuda_ok", True))):
+                return info
+        if (project / "pyproject.toml").is_file() and resolve_python_manager(project, manager=manager) == "uv":
+            return prepare_python_uv(project, gpu)
     if not gpu and reuse_current:
         info = probe_python(sys.executable)
-        if valid_probe(sys.executable, info):
+        if _valid_probe(sys.executable, info):
             return info
     say(f"正在准备 {'GPU' if gpu else 'CPU'} 训练环境：{target}")
     say("首次安装会解包大型训练组件，下载完成后可能需要耐心等待约 3 分钟，请不要关闭窗口。")
@@ -479,6 +614,10 @@ def prepare_python(folder, *, in_place=False, reuse_current=True):
     if not target.exists():
         say("正在创建独立 Python 环境…")
         install([sys.executable, "-m", "venv", str(folder / ".venv")])
+    elif not has_pip(target):
+        # A venv created by uv has no pip by default; bootstrap it before falling back.
+        say("当前虚拟环境缺少 pip，正在使用 ensurepip 补装…")
+        install([str(target), "-m", "ensurepip", "--upgrade"])
     say("正在安装基础依赖，下载完成后这里可能暂时没有速度显示…")
     install([str(target), "-m", "pip", "install", "--upgrade", "pip", "--index-url", mirror])
     install([str(target), "-m", "pip", "install", "numpy>=1.26", "--index-url", mirror])
@@ -501,15 +640,8 @@ def prepare_python(folder, *, in_place=False, reuse_current=True):
     say("Torch 安装完成，正在执行 CUDA/CPU 实测校验…")
     info = probe_python(target)
     if not info or (gpu and (info["device"] != "cuda" or not info.get("cuda_ok", True))):
-        detail = ""
-        if info:
-            detail = (f"torch.cuda.is_available={info.get('cuda_available')}, "
-                      f"Torch CUDA={info.get('cuda_version') or '无'}, "
-                      f"GPU={info.get('gpu') or '未识别'}"
-                      + (f", 初始化错误={info['cuda_error']}" if info.get('cuda_error') else "")
-                      + (f", 实测错误={info['test_error']}" if info.get('test_error') else ""))
         raise RuntimeError("训练环境安装后未通过设备实测"
-                           + (f"（{detail}）" if detail else "")
+                           + _probe_failure_detail(info)
                            + "，暂停接任务；请查看 python-setup.log。")
     return info
 

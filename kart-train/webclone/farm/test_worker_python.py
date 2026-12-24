@@ -249,6 +249,138 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(hub.data["workers"]["test"]["python_runtime"], body["python_runtime"])
 
 
+class UvRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.folder / "pyproject.toml").write_text("[project]\nname='test'\nversion='0.1.0'\n", "utf-8")
+        (self.folder / "uv.lock").write_text("version = 1\n", "utf-8")
+        self.say = self.enterContext(patch.object(worker, "say"))
+
+    def test_uv_is_default_when_pyproject_exists_and_runs_locked_sync(self):
+        target = worker.runtime_python(self.folder)
+        info = {"python": str(target), "device": "cuda", "torch": "2.8.0+cu128", "gpu": "RTX 4060 Ti", "cuda_ok": True}
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "uv_env_synced", return_value=(False, "missing")), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "download_torch") as download, \
+                patch.object(worker, "probe_python", return_value=info) as probe, \
+                patch.object(worker.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            self.assertEqual(worker.prepare_python(self.folder, reuse_current=False), info)
+        download.assert_not_called()
+        probe.assert_called_once_with(target)
+        command = run.call_args.args[0]
+        self.assertEqual(command, ["uv", "sync", "--locked"])
+        self.assertEqual(run.call_args.kwargs["cwd"], self.folder)
+
+    def test_uv_setup_is_idempotent_when_locked_and_cuda_probe_pass(self):
+        target = worker.runtime_python(self.folder)
+        target.parent.mkdir(parents=True)
+        target.touch()
+        info = {"python": str(target), "device": "cuda", "torch": "2.8.0+cu128", "gpu": "RTX 4060 Ti", "cuda_ok": True}
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "uv_env_synced", return_value=(True, "")), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "probe_python", return_value=info), \
+                patch.object(worker.subprocess, "run") as run:
+            self.assertEqual(worker.prepare_python(self.folder, reuse_current=False), info)
+        run.assert_not_called()
+
+    def test_missing_uv_fails_explicitly_without_falling_back_to_pip_or_system_python(self):
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value=None), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "找不到 uv"):
+                worker.prepare_python(self.folder, reuse_current=False)
+        run.assert_not_called()
+
+    def test_uv_mode_reinstalls_torch_or_fails_instead_of_accepting_cpu_on_gpu_host(self):
+        target = worker.runtime_python(self.folder)
+        target.parent.mkdir(parents=True)
+        target.touch()
+        cpu_info = {"python": str(target), "device": "cpu", "torch": "2.8.0", "cuda_available": False, "cuda_ok": False}
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "uv_env_synced", return_value=(True, "")), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "probe_python", return_value=cpu_info), \
+                patch.object(worker.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            with self.assertRaisesRegex(RuntimeError, "设备实测"):
+                worker.prepare_python(self.folder, reuse_current=False)
+        self.assertEqual(run.call_args.args[0], ["uv", "sync", "--locked", "--reinstall-package", "torch"])
+
+    def test_uv_mode_announces_ignored_cuda_python_override(self):
+        target = worker.runtime_python(self.folder)
+        target.parent.mkdir(parents=True)
+        target.touch()
+        info = {"python": str(target), "device": "cuda", "cuda_ok": True}
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": "custom/python.exe"}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "uv_env_synced", return_value=(True, "")), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "probe_python", return_value=info):
+            self.assertEqual(worker.prepare_python(self.folder, reuse_current=False), info)
+        self.assertTrue(any("KART_FARM_CUDA_PYTHON" in str(call.args[0]) for call in self.say.call_args_list))
+
+    def test_uv_mode_requires_uv_lock_file(self):
+        (self.folder / "uv.lock").unlink()
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "nvidia_present", return_value=False), \
+                patch.object(worker, "cuda_supported", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "uv.lock"):
+                worker.prepare_python(self.folder, reuse_current=False)
+
+    def test_uv_local_worker_syncs_project_instead_of_creating_nested_venv(self):
+        project = self.folder / "project"
+        source = project / "webclone" / "farm" / "worker.py"
+        source.parent.mkdir(parents=True)
+        (project / "webclone" / "setup_env.py").touch()
+        (project / "pyproject.toml").write_text("[project]\nname='proj'\nversion='0.1.0'\n", "utf-8")
+        (project / "uv.lock").write_text("version = 1\n", "utf-8")
+        project_python = worker.runtime_python(project)
+        info = {"python": str(project_python), "device": "cuda", "cuda_ok": True}
+        with patch.object(worker, "__file__", str(source)), \
+                patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "find_uv", return_value="uv"), \
+                patch.object(worker, "uv_env_synced", return_value=(False, "missing")), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "probe_python", return_value=info), \
+                patch.object(worker.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            self.assertEqual(worker.prepare_python(project / "webclone" / "farm" / "local-worker"), info)
+        self.assertEqual(run.call_args.args[0], ["uv", "sync", "--locked"])
+        self.assertEqual(run.call_args.kwargs["cwd"], project)
+
+    def test_explicit_pip_override_bootstraps_pip_when_uv_venv_lacks_it(self):
+        target = worker.runtime_python(self.folder)
+        target.parent.mkdir(parents=True)
+        target.touch()
+        info = {"python": str(target), "device": "cuda", "cuda_ok": True}
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "pip", "KART_FARM_CUDA_PYTHON": ""}), \
+                patch.object(worker, "has_pip", return_value=False), \
+                patch.object(worker, "download_torch", return_value=self.folder / "torch.whl"), \
+                patch.object(worker, "nvidia_present", return_value=True), \
+                patch.object(worker, "cuda_supported", return_value=True), \
+                patch.object(worker, "probe_python", side_effect=[None, info]), \
+                patch.object(worker.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            self.assertEqual(worker.prepare_python(self.folder, reuse_current=False), info)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn([str(target), "-m", "ensurepip", "--upgrade"], commands)
+
+    def test_invalid_python_manager_is_rejected(self):
+        with patch.dict(worker.os.environ, {"KART_PYTHON_MANAGER": "conda"}):
+            with self.assertRaisesRegex(RuntimeError, "KART_PYTHON_MANAGER"):
+                worker.resolve_python_manager(self.folder)
+
+
 class MirrorDownloadTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -311,10 +443,18 @@ class MirrorDownloadTest(unittest.TestCase):
 class MirrorResolutionTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(worker, "say"))
-        # These fixtures exercise target interpreter selection without requiring
-        # the test runner itself to have packaging installed outside pip.
-        tag_script = "from pip._vendor.packaging.tags import sys_tags; print(next(sys_tags()))"
-        self.tag = subprocess.check_output([sys.executable, "-c", tag_script], text=True).strip()
+        # Prefer standalone packaging; fall back to pip's vendored copy on non-uv interpreters.
+        tag_script = (
+            "try:\n"
+            " from packaging.tags import sys_tags\n"
+            "except ImportError:\n"
+            " from pip._vendor.packaging.tags import sys_tags\n"
+            "print(next(sys_tags()))"
+        )
+        probe = subprocess.run([sys.executable, "-c", tag_script], capture_output=True, text=True)
+        if probe.returncode != 0:
+            self.skipTest("current Python has neither packaging nor pip (expected in a bare uv .venv)")
+        self.tag = probe.stdout.strip()
         self.mirror = worker.TORCH_MIRRORS[0]
 
     def link(self, version="2.11.0+cu128", tag=None, checksum="a" * 64, **attrs):

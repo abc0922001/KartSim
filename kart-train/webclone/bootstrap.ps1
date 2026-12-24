@@ -4,7 +4,8 @@
 # Python is installed for the current user; Node.js is unpacked into <project>\.tools\node (the launchers add it to PATH).
 # Selected executables are written to <project>\.cache\python-path.txt and node-path.txt.
 #   -Fresh  ignore what is installed (test run: Node.js is unpacked again, Python is only downloaded and checked)
-param([switch]$Fresh)
+#   -SkipPython  leave Python installation to the caller (e.g. local uv-managed setup), only check/install Node.js
+param([switch]$Fresh, [switch]$SkipPython)
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -168,13 +169,15 @@ function InstallNode {
 
 try {
     if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { throw '系统里没有 curl.exe（Windows 10 1803 以后自带）。请先升级 Windows。' }
-    $python = if ($Fresh) { $null } else { FindPython }
-    if ($python) { Say '好' "Python：$python" } else {
-        Say '缺' 'Python 3.10 或更新的版本：自动下载安装'
-        $python = InstallPython
-        if ($python) { Say '好' "Python 已装好：$python" }
+    if (-not $SkipPython) {
+        $python = if ($Fresh) { $null } else { FindPython }
+        if ($python) { Say '好' "Python：$python" } else {
+            Say '缺' 'Python 3.10 或更新的版本：自动下载安装'
+            $python = InstallPython
+            if ($python) { Say '好' "Python 已装好：$python" }
+        }
+        if ($python) { [IO.File]::WriteAllText((Join-Path $Cache 'python-path.txt'), $python) }
     }
-    if ($python) { [IO.File]::WriteAllText((Join-Path $Cache 'python-path.txt'), $python) }
     $node = if ($Fresh) { $null } else { FindNode }
     if ($node) { Say '好' "Node.js：$node" } else {
         Say '缺' 'Node.js 22 或更新的版本：自动下载'

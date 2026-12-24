@@ -19,6 +19,16 @@ class LauncherTest(unittest.TestCase):
             self.assertIn(b"\r\n", raw, name)
             self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), name)
 
+    def test_windows_launchers_use_uv_by_default_and_preserve_venv_and_node_path(self):
+        for name in ("start.bat", "setup.bat"):
+            text = (ROOT / name).read_text("ascii")
+            self.assertIn("where uv >nul 2>&1", text, name)
+            self.assertIn("KART_PYTHON_MANAGER", text, name)
+            self.assertIn("bootstrap.ps1\" -SkipPython", text, name)
+            self.assertIn('.tools\\node\\node.exe', text, name)
+            self.assertIn('.venv\\Scripts\\python.exe', text, name)
+            self.assertIn("uv run --no-project --python 3.11 webclone\\setup_env.py", text, name)
+
     def test_unix_launchers_keep_lf_and_share_one_tool_finder(self):
         for name in ("start.command", "setup.command", "webclone/unix_tools.sh"):
             raw = (ROOT / name).read_bytes()

@@ -3,10 +3,13 @@
   python setup_env.py            check everything and do the steps that are missing
   python setup_env.py --check    only report, change nothing
   python setup_env.py --venv     always put the Python packages into <project>/.venv
-  python setup_env.py --no-venv  always put them into the Python that runs this
+  python setup_env.py --no-venv  always put them into the Python that runs this (uses pip)
+  python setup_env.py --uv       require uv to manage <project>/.venv (default when pyproject.toml exists)
+  python setup_env.py --pip      use the legacy pip/mirror installer instead of uv
 
 What it prepares:
-  1. a validated CPU or CUDA runtime in <project>/.venv, using the same installer as remote workers.
+  1. a validated CPU or CUDA runtime in <project>/.venv, managed by uv (default in this fork via
+     pyproject.toml / uv.lock) or by the legacy pip/mirror installer when explicitly requested.
      The launchers and local training worker reuse it.
   2. the game client sources this project builds on, in webclone/KartSim-src, plus the changes kept in
      upstream/*.patch. Inside a KartSim checkout (this project is its kart-train folder) they are a build copy of
@@ -42,6 +45,8 @@ PLACED = {"esbuild-bench.mjs": HERE / "bench" / "esbuild-bench.mjs", "practiceV1
           # kart/character look of exported ghosts (train.py --ksv-look default)
           "result_r01.ksv": HERE / "evidence" / "result_r01.ksv"}
 CHECK_ONLY = "--check" in sys.argv
+USE_UV = "--uv" in sys.argv
+USE_PIP = "--pip" in sys.argv
 PROBLEMS = []
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "farm"))
@@ -98,17 +103,31 @@ def packages():
     """Prepare the runtime the shipped launchers use, with real device validation."""
     venv_python = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     in_place = "--no-venv" in sys.argv and "--venv" not in sys.argv
+    if USE_UV and USE_PIP:
+        return problem("不能同时指定 --uv 和 --pip。")
+    requested_manager = "uv" if USE_UV else "pip" if USE_PIP else None
+    try:
+        manager = runtime.resolve_python_manager(ROOT, in_place=in_place, manager=requested_manager)
+    except RuntimeError as error:
+        return problem(f"训练环境配置错误：{error}")
     target = Path(sys.executable) if in_place else venv_python
     if CHECK_ONLY:
+        if manager == "uv":
+            uv = runtime.find_uv()
+            if not uv:
+                return problem(runtime.uv_missing_message())
+            synced, detail = runtime.uv_env_synced(uv, ROOT)
+            if not synced:
+                return problem(f"训练环境与 uv.lock 不一致：{detail[-300:] or '请运行 setup 同步'}；请运行 setup 自动修复。")
         info = runtime.probe_python(target) if target.exists() else None
-        if not info or (runtime.cuda_supported() and info["device"] != "cuda"):
+        if not info or (runtime.cuda_supported() and (info["device"] != "cuda" or not info.get("cuda_ok", True))):
             return problem("训练环境尚未通过设备校验，请运行 setup 自动安装/修复。")
     else:
         try:
-            info = runtime.prepare_python(ROOT, in_place=in_place, reuse_current=False)
+            info = runtime.prepare_python(ROOT, in_place=in_place, reuse_current=False, manager=requested_manager)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             return problem(f"训练环境安装失败：{error}；处理后重新运行 setup 即可。")
-    say("好", f"训练环境：{info['device']} · Torch {info['torch']} · {info.get('gpu') or 'CPU'}（{info['python']}）")
+    say("好", f"训练环境（{manager}）：{info['device']} · Torch {info['torch']} · {info.get('gpu') or 'CPU'}（{info['python']}）")
     return Path(info["python"])
 
 

@@ -58,6 +58,21 @@
 
 完整更新记录见 [docs/changelog.md](docs/changelog.md)。
 
+## Python 环境（uv 管理，本机 fork 默认）
+
+本机 `kart-train` 的 Python 环境由 `uv` 管理，配置位于 `pyproject.toml`、`.python-version`（固定 Python `3.11`）与 `uv.lock`；虚拟环境路径仍固定在 `kart-train/.venv`，`start.bat` / `setup.bat` 启动面板的方式不变。Windows 与 Linux 默认从官方 `https://download.pytorch.org/whl/cu128`（`explicit = true`）安装 `torch>=2.7,<3`（CUDA 12.8）与 `numpy>=1.26`；macOS 走 PyPI。
+
+- **安装 `uv`**：Windows 可用 `winget install --id=astral-sh.uv -e` 或 `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`（说明见 https://docs.astral.sh/uv/getting-started/installation/ ）。找不到 `uv` 时 `start.bat` / `setup.bat` / `setup_env.py` 会直接报错并提示安装，不会静默退回系统 Python 或 CPU 版 Torch。
+- **日常指令**（在 `kart-train/` 目录执行）：
+  - 按锁定文件建立或同步 `.venv`：`uv sync --locked`
+  - 检查锁定文件与环境一致性：`uv lock --check`、`setup.bat --check`
+  - 在项目环境运行脚本：`uv run webclone/rl/panel.py`（或直接用 `.venv\Scripts\python.exe`）
+  - 修改依赖后更新锁定文件：`uv lock`
+- **与原 `pip`／中国镜像流程的关系**：
+  - 既有 `webclone/requirements.txt` 与 `pip`／上海交大／南京／阿里云镜像安装路径保留为显式 fallback；在无 CUDA 显卡、旧架构或旧驱动的 Windows/Linux 机器，或无法连上官方 PyTorch index 时，可显式运行 `setup.bat --pip`（或设置环境变量 `KART_PYTHON_MANAGER=pip`）改走原本的 `pip` 流程。
+  - **远程 worker（`webclone/farm/`）不在本次 `uv` 迁移范围内**：`farm.py` 的 `/join`、`/join.sh` 与无 `pyproject.toml` 的远程工作目录继续沿用原本的 `venv` + `pip` + 中国镜像流程。
+  - `setup_env.py` 在 `uv` 模式下会管理项目 `.venv`；若设置了 `KART_FARM_CUDA_PYTHON`，setup 会打印提示并忽略该变量（本机/远程 worker 的 `reuse_current=True` 复用模式仍支持）。
+
 ## 快速开始（Windows）
 
 1. 下载最新代码包并解压。
