@@ -1,8 +1,9 @@
 import { syncRoomChatTranslations } from "./chat-translation";
+import type { LobbyRoomEmblems } from "./lobby-room-emblems";
+import type { RoomViewPlayer } from "./lobby-room-view";
 /** Visible room lifecycle, member updates, chat bubbles, and keyboard actions. */
 
-interface RoomMember {
-  playerId: unknown;
+interface RoomMember extends RoomViewPlayer {
   ready?: boolean;
 }
 
@@ -30,7 +31,7 @@ interface LobbyRoomView {
   comboOpen?: boolean;
   show(): void;
   hide(): void;
-  focus(name: string): void;
+  focus(name: string, nextFramePending?: boolean): void;
   render(): void;
   state(node: unknown): unknown;
   dispose(): void;
@@ -49,6 +50,7 @@ export interface LobbyRoomLifecycleHost {
   view: LobbyRoomView;
   disposed: boolean;
   visible: boolean;
+  emblems?: Pick<LobbyRoomEmblems, "update">;
   previews?: {
     update(members: unknown): void;
     play(playerId: unknown, action: unknown): void;
@@ -106,17 +108,19 @@ export function showLobbyRoom(host: LobbyRoomLifecycleHost,
   dependencies: LobbyRoomLifecycleDependencies): void {
   if (host.disposed) return;
   host.visible = true;
+  if (host.connected) host.emblems?.update(host.room.members);
   host.previews?.update(dependencies.previewMembers(host.room, host.roleTeams));
   host.animate();
   host.view.show();
   syncRoomChatTranslations(host, text => dependencies.parseChat(text, host.emotions ?? []).text);
-  host.view.focus("goBackButton");
+  host.view.focus("goBackButton", host.animation !== undefined);
   void host.loadTrack();
 }
 
 export function hideLobbyRoom(host: LobbyRoomLifecycleHost,
   dependencies: LobbyRoomLifecycleDependencies): void {
   host.visible = false;
+  host.emblems?.update([]);
   if (host.animation !== undefined) dependencies.cancelFrame(host.animation);
   host.animation = undefined;
   host.closeEmotionWheel();
@@ -154,6 +158,11 @@ export function updateLobbyRoom(host: LobbyRoomLifecycleHost,
   emotions: unknown[],
   dependencies: LobbyRoomLifecycleDependencies): void {
   if (host.disposed) return;
+  // RoomState replaces the snapshot on each accepted revision or chat.
+  // A modal closing and a race ending can both sync that same snapshot.
+  const previousStartAllowed = host.lastManualStartAllowed;
+  const previousLocked = host.lastCountdownLocked;
+  const changed = host.room !== room || host.busy !== busy || host.connected !== connected;
   host.room = room;
   host.busy = busy;
   host.connected = connected;
@@ -188,13 +197,15 @@ export function updateLobbyRoom(host: LobbyRoomLifecycleHost,
       host.bubbles.delete(playerId);
     }
   }
-  if (connected) {
-    host.previews?.update(dependencies.previewMembers(room, host.roleTeams));
-  } else {
+  if (!connected) {
+    host.emblems?.update([]);
     host.previews?.dispose();
     host.previews = undefined;
     if (host.animation !== undefined) dependencies.cancelFrame(host.animation);
     host.animation = undefined;
+  } else if (host.visible && changed) {
+    host.emblems?.update(room.members);
+    host.previews?.update(dependencies.previewMembers(room, host.roleTeams));
   }
   if (host.roomCanAnimate()) {
     if (host.animation === undefined) host.animate();
@@ -203,14 +214,18 @@ export function updateLobbyRoom(host: LobbyRoomLifecycleHost,
     host.animation = undefined;
   }
   syncRoomChatTranslations(host, text => parsedText.get(text) ?? dependencies.parseChat(text, emotions).text);
-  host.view.render();
-  void host.loadTrack();
+  if (host.visible && (changed || previousStartAllowed !== host.lastManualStartAllowed ||
+      previousLocked !== host.lastCountdownLocked)) {
+    host.view.render();
+    void host.loadTrack();
+  }
 }
 
 export function disposeLobbyRoom(host: LobbyRoomLifecycleHost,
   dependencies: LobbyRoomLifecycleDependencies): void {
   host.disposed = true;
   host.visible = false;
+  host.emblems?.update([]);
   ++host.trackLoad;
   host.trackImage = undefined;
   host.trackReverseStamp = undefined;

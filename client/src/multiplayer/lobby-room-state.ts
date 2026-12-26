@@ -2,6 +2,7 @@ import { isDuo, specialMode } from "./rotation-rules";
 import { isTier, tierName } from "./tier-rules";
 import { seasonRP, rpModeLabel } from "./season-rp";
 import { translatedRoomChat } from "./chat-translation";
+import type { LobbyRoomEmblems } from "./lobby-room-emblems";
 import { tr } from "../i18n/locale";
 /** Maps a room UI node to its live presentation and command state. */
 
@@ -26,6 +27,7 @@ interface RoomSlot {
 }
 
 interface RoomChatLine {
+  sequence: number;
   playerId: string;
   name: string;
   text: string;
@@ -67,7 +69,8 @@ export interface LobbyRoomStateHost {
   chatDraft: string;
   emotionWheelOpen: boolean;
   emotions: Emotion[];
-  bubbles: Map<string, { text: string; until: number }>;
+  bubbles: Map<string, { sequence: number; text: string; until: number }>;
+  emblems?: Pick<LobbyRoomEmblems, "image">;
   previews?: { paint(playerId: string, canvas: PaintContext, rect: RoomRect,
     nowMs: number): void };
   countdown?: { paint(canvas: PaintContext, rect: RoomRect,
@@ -81,6 +84,7 @@ export interface LobbyRoomStateHost {
   readonly countdownLocked: boolean;
   actions: {
     slot(slot: number, closed: boolean): unknown;
+    info(member: RoomMember): unknown;
     kick(member: RoomMember): unknown;
     transfer(member: RoomMember): unknown;
     leave(): unknown;
@@ -149,19 +153,30 @@ function emotionState(host: LobbyRoomStateHost, name: string): NodeState | undef
 function memberSlotState(host: LobbyRoomStateHost, name: string,
   disabled: boolean, isHost: boolean,
   dependencies: LobbyRoomStateDependencies): NodeState | undefined {
-  if (/^rider\d+$/.test(name)) {
-    const slot = dependencies.slots(host.room, host.playerId)[Number(name.slice(5))];
-    return { hoverRegion: disabled ? undefined : name,
-      hoverRegionSound: !disabled && !!slot && !slot.open };
-  }
-  const match = /^rider(\d+)\/(.+)$/.exec(name);
+  const match = /^rider(\d+)(?:\/(.+))?$/.exec(name);
   if (!match) return undefined;
 
   const room = host.room;
   const slotIndex = Number(match[1]);
   const slot = dependencies.slots(room, host.playerId)[slotIndex];
   const member = slot?.member;
-  const part = match[2]!;
+  const part = match[2];
+  if (part === "clubMark" || part === "clubFrame" || part === "emblem02" || part === "emblem03") {
+    const image = member && host.emblems?.image(member, part);
+    return image ? { visible: true, paint: (canvas: PaintContext, rect: RoomRect) =>
+      canvas.drawImage(image, rect.x, rect.y, rect.width, rect.height) } : { visible: false };
+  }
+  // The whole seat is clickable. Its child buttons (info, kick and transfer)
+  // take precedence in the canvas hit layer.
+  if (!part || part === "info") {
+    const profile = member ? {
+      label: part ? `${tr("车手信息")} · ${member.name}` : member.name, disabled,
+      action: disabled ? undefined : () => host.actions.info(member),
+    } : {};
+    if (part === "info") return { visible: !!member, ...profile };
+    return { hoverRegion: disabled ? undefined : name,
+      hoverRegionSound: !disabled && !!slot && !slot.open, ...profile };
+  }
   const hovered = !disabled && host.view?.hoveredRegionId === `rider${slotIndex}`;
   const own = member?.playerId === host.playerId;
   const roomHost = member?.playerId === room.hostId;
@@ -179,7 +194,7 @@ function memberSlotState(host: LobbyRoomStateHost, name: string,
       textColor: team === 1 ? dependencies.colors.redTeam :
         dependencies.colors.blueTeam,
     };
-    const translated = member!.playerId !== host.playerId ? translatedRoomChat(host, bubble.text) : undefined;
+    const translated = member!.playerId !== host.playerId ? translatedRoomChat(host, bubble.sequence, bubble.text) : undefined;
     const lines = dependencies.wrapBubble(translated ? `[AI] ${translated}` : bubble.text);
     return { visible: true,
       size: { width: 140, height: 70 + (lines.length - 1) * 19 },
@@ -267,10 +282,10 @@ function memberSlotState(host: LobbyRoomStateHost, name: string,
     case "kick": return { visible: !!member && isHost && !own,
       disabled, label: tr("移出 {value}", { value: String(member?.name) }),
       action: member ? () => host.actions.kick(member) : undefined };
-    case "info": return { visible: !slot?.open || (!!member && isHost && !own),
-      disabled: disabled || !member,
-      label: member ? tr("将房主移交给 {value}", { value: String(member.name) }) : tr("空席位信息"),
-      action: member ? () => host.actions.transfer(member) : undefined };
+    case "transfer": return member && isHost && !own ? {
+      visible: true, disabled, label: tr("将房主移交给 {value}", { value: member.name }),
+      action: disabled ? undefined : () => host.actions.transfer(member),
+    } : { visible: false };
     default: return undefined;
   }
 }
@@ -311,7 +326,7 @@ function roomDetailsState(host: LobbyRoomStateHost, name: string,
       const text = dependencies.decodeChat(line.text, host.emotions).text;
       if (!text) return [];
       const color = line.playerId === host.playerId ? dependencies.colors.ownChat : dependencies.colors.otherChat;
-      const translated = line.playerId !== host.playerId ? translatedRoomChat(host, text) : undefined;
+      const translated = line.playerId !== host.playerId ? translatedRoomChat(host, line.sequence, text) : undefined;
       return [{ text: `${line.name}: ${text}`, color },
         ...(translated ? [{ text: `[AI] ${translated}`, color }] : [])];
     }) };

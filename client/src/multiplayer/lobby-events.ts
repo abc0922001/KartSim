@@ -3,6 +3,8 @@ import { isTier } from "./tier-rules";
 import { tr } from "../i18n/locale";
 import { formatMultiplayerError } from "./errors";
 import type { LobbyControllerHost, LobbyRoom } from "./lobby-actions";
+import type { LobbyDialogView } from "./lobby-dialogs";
+import { roomWaitReason, waitingInRoom } from "./room-state";
 
 export interface LobbyEvent {
   type: string;
@@ -30,7 +32,7 @@ export interface LobbyEventHost extends LobbyControllerHost {
   autoReadyConsumed: boolean;
   roomLoading: boolean;
   generation: number;
-  dialog?: unknown;
+  dialog?: LobbyDialogView;
   leaveConfirmation?: { roomId: string };
   voteDialogId?: string;
   garage?: unknown;
@@ -100,36 +102,34 @@ export function receiveLobbyEvent(host: LobbyEventHost, event: LobbyEvent,
         previous.randomTrackCode !== current.randomTrackCode)) {
     host.manualStartAfter = performance.now() + 3_000;
   }
-  if (current.phase !== "open") host.cancelDialog(false);
+  const confirmingLeave = host.leaveConfirmation?.roomId === current.roomId &&
+    current.race?.raceId === previous?.race?.raceId &&
+    waitingInRoom(current, host.playerId, host.startPresentation);
+  if (current.phase !== "open" && !confirmingLeave) host.cancelDialog(false);
 
-  const roster = current.race?.roster as Array<{ playerId: string }> | undefined;
-  const lateJoiner = Array.isArray(roster) &&
-    !roster.some(member => member.playerId === host.playerId);
-  // Not in the release: past loading, a racer who has not loaded was dropped
-  // by the server (load failure or timeout) while the others race on.
-  const droppedOut = !lateJoiner && Array.isArray(roster) && current.phase !== "loading" &&
-    !current.race?.loadedIds.includes(host.playerId);
-  if (lateJoiner) {
-    // Joined after the start: not in this race's frozen roster, so wait in the room.
-    host.startCoordinator?.reset();
-    host.options.status(tr("房间正在比赛中，本局结束后即可准备。"));
-  } else if (droppedOut) {
-    host.startCoordinator?.reset();
-    host.options.status(tr("你未能完成加载，已退出本局比赛；其他玩家继续比赛，本局结束后即可准备。"), true);
-  } else if (current.race?.returnedIds?.includes(host.playerId)) {
-    host.startCoordinator?.reset();
-    host.options.status(tr("已返回原房间，等待其他玩家结束结算；全部返回后可重新准备。"));
+  const waiting = roomWaitReason(current, host.playerId);
+  if (waiting) {
+    if (!previous || previous.race?.raceId !== current.race?.raceId ||
+        roomWaitReason(previous, host.playerId) !== waiting) {
+      host.startCoordinator?.reset();
+      if (waiting === "late") {
+        host.options.status(tr("房间正在比赛中，本局结束后即可准备。"));
+      } else if (waiting === "dropped") {
+        host.options.status(tr("你未能完成加载，已退出本局比赛；其他玩家继续比赛，本局结束后即可准备。"), true);
+      } else {
+        host.options.status(tr("已返回原房间，等待其他玩家结束结算；全部返回后可重新准备。"));
+      }
+    }
   } else {
     host.startCoordinator?.update(current);
-  }
-  if (lateJoiner || droppedOut) {
-    // Status set above; the phase messages below are for racers.
-  } else if (current.phase === "loading" && !host.startCoordinator) {
-    host.options.status(tr("正在加载比赛，{value}/{value2} 人已就绪…", { value: String(current.race?.loadedIds.length ?? 0), value2: String(current.members.length) }));
-  } else if (current.phase === "countdown") {
-    host.options.status(tr("已加载玩家等待统一起跑；超时玩家已按掉线处理。"));
-  } else if (current.phase === "open" && current.raceError) {
-    host.options.status(formatMultiplayerError(new Error(current.raceError)), true);
+    if (current.phase === "loading" && !host.startCoordinator) {
+      host.options.status(tr("正在加载比赛，{value}/{value2} 人已就绪…", { value: String(current.race?.loadedIds.length ?? 0), value2: String(current.members.length) }));
+    } else if (current.phase === "countdown") {
+      host.options.status(tr("已加载玩家等待统一起跑；超时玩家已按掉线处理。"));
+    } else if (current.phase === "open" && current.raceError &&
+        previous?.raceError !== current.raceError) {
+      host.options.status(formatMultiplayerError(new Error(current.raceError)), true);
+    }
   }
 
   const speed = roomSpeed(current);
@@ -139,12 +139,12 @@ export function receiveLobbyEvent(host: LobbyEventHost, event: LobbyEvent,
     host.cancelDialog();
   }
   if (!host.roomSettingsRoomId &&
-      ((host.dialog && !host.leaveConfirmation && !host.voteDialogId) ||
+      ((host.dialog && !host.leaveConfirmation && !host.voteDialogId && !host.dialog.keepForRoom?.(current)) ||
         (!host.dialog && !host.garage && !host.garageLoading && !host.trackSelect &&
           !host.modalLoading && !host.voteDialogId))) {
     host.cancelDialog();
   }
-  if (host.leaveConfirmation &&
+  if (host.leaveConfirmation && !confirmingLeave &&
       (current.roomId !== host.leaveConfirmation.roomId || current.phase !== "open")) {
     host.cancelDialog();
   }

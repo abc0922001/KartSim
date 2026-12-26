@@ -88,7 +88,7 @@ function observe(rewritten: boolean, name: string, variant: Variant) {
     room, playerId: "local", busy: variant === "busy",
     connected: variant !== "disconnected", chatSending: false,
     chatDraft: "draft", emotionWheelOpen: true, emotions: [emotion],
-    bubbles: new Map([["other", { text: "hello|world", until: 1500 }]]),
+    bubbles: new Map([["other", { sequence: 1, text: "hello|world", until: 1500 }]]),
     previews: { paint(id: string, _canvas: unknown, rect: unknown, now: number) {
       events.push(["preview", id, rect, now]);
     } },
@@ -141,12 +141,13 @@ function observe(rewritten: boolean, name: string, variant: Variant) {
 test("room controls, member slots, chat and track state match the release", () => {
   const names = [
     "roomEmotionToggle", "roomEmotionWheel", "roomEmotion/0", "roomEmotion/9",
-    "rider0", "rider1", "rider2", "rider3",
+    // Occupied seats and their info buttons now open rider profiles (lobby-rider-card.test.ts).
+    "rider2", "rider3",
     "rider0/riderNameLabel", "rider0/bossTag_me", "rider0/ready",
     "rider1/roadBlockBackground/red", "rider1/roadBlockBackground/blueHover",
     "rider1/roadBlockCover/red", "rider1/teamBackground2Hover",
     "rider1/teamCover2", "rider1/talkBalloon", "rider1/talkBalloon/nametag",
-    "rider1/preview", "rider1/kick", "rider1/info", "rider1/runnerHandicap",
+    "rider1/preview", "rider1/kick", "rider1/runnerHandicap",
     "rider2/closed", "rider2/closedHover", "rider3/btn_singleEmptySlot1_1",
     "rider3/btn_singleEmptySlot1_1Hover", "rider3/singleCover",
     "roomName", "gameSpeed", "gameType", "changeRoomInfoNotPassword",

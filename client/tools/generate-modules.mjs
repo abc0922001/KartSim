@@ -453,6 +453,15 @@ const cityRaceAssetPatches = [
         Y = u.competition && !z ? zQ(h[O], v) : h[O],`,
     `    const loadRosterEntry = async (F, entry) => { // city: also adds 卡丁城 members later
       const P2 = [];
+      const dispose = () => { P2.splice(0).forEach(release => release()); };
+      try {
+        return await buildRosterEntry(F, entry, P2, dispose);
+      } catch (error) {
+        dispose();
+        throw error;
+      }
+    };
+    const buildRosterEntry = async (F, entry, P2, dispose) => {
       const z = F.playerId === r.playerId,
         Y = u.competition && !z ? zQ(entry, v) : entry,`],
   [`? Z00(h[O], t.rp.draws[F.playerId])`, `? Z00(entry, t.rp.draws[F.playerId])`],
@@ -466,10 +475,10 @@ const cityRaceAssetPatches = [
     `      (P2.push(() => {
         (c0.ordinary?.scene.dispose(), c0.linked?.scene.dispose());
       }),
-        S.push(() => P2.forEach((f2x) => f2x())),
         w(),
+        S.push(dispose),
         L.push({
-          dispose: () => { P2.splice(0).forEach((f2x) => f2x()); }, // city`],
+          dispose,`],
   [`        }));
     }
     if (!n.isGenerationCurrent(A))`,
@@ -488,6 +497,9 @@ const itemWorldVehicleOps = [
 // A40 (multiplayer race assets): pick the item admission from the room itself,
 // because drivingMode is only derived at the end of A40.
 const itemWorldRaceAssetPatches = [
+  // Only the map owner follows this race's cancellation, including LTE.
+  [`const _ = new ul(rd(n, h[0])),`,
+    `const _ = new ul({ ...rd(n, h[0]), mapLoadSignal: s }),`],
   [`: _.loadMultiplayerMap(E.path, E.id)`,
     `: _.loadMultiplayerMap(E.path, E.id, isItemRaceRoom(e) ? "item" : void 0)`],
   [`    (D && S.push(() => D.dispose()), w());`,
@@ -2124,6 +2136,22 @@ const iv = createDriftEffectClass(driftEffectDependencies);`,
     bodies.get("formats").push({ at: node.start,
       text: formatTimeAttackRewardOverrides.get(declarationName) });
     replacedFormatTimeAttackRewards.add(declarationName);
+    continue;
+  }
+  if (["C9", "dM", "ji", "AX"].includes(declarationName)) {
+    assert(node.type === "FunctionDeclaration" && originalSection(node.start) === "formats",
+      `Window frame helper ${declarationName} changed.`);
+    if (declarationName === "C9") {
+      bodies.get("formats").push({ at: node.start,
+        text: "function C9(context, frame, image, rect) { drawWindowFrame(context, frame, image, rect); }" });
+    }
+    continue;
+  }
+  if (declarationName === "m80") {
+    assert(node.type === "FunctionDeclaration" && originalSection(node.start) === "ui",
+      "Garage card painter changed.");
+    bodies.get("ui").push({ at: node.start,
+      text: "function m80(context, sprite, source, rect) { drawAtlasSlice(context, sprite.image, source, rect); }" });
     continue;
   }
   if (formatFontLayoutOverrides.has(declarationName)) {
@@ -4751,6 +4779,7 @@ function renderModule(name) {
   }
   lines.push(...itemModeDrivingImports(name)); // item-mode(driving)
   if (name === "formats") {
+    lines.push('import { drawWindowFrame } from "../ui/window-frame.ts";');
     lines.push('import { isTrackPrs, createPrsRuntime, playPrs, setPrsCycleMode, stopPrs, validatePrs, defaultTrackTransform, applyTrackPrs, sampleTrackPrs } from "../resources/track-prs-animation.ts";');
     lines.push('import { admitMovingObstacle, transformObstaclePoint } from "../resources/moving-obstacle.ts";');
     lines.push('import { extractTrackRoute, itemGameOnly, readTrackSettings, soloTrackMode, trackRuntimeIssues } from "../resources/track-model-admission.ts";');
@@ -5003,6 +5032,7 @@ function renderModule(name) {
     lines.push('import { accumulateVehicleTeamGauge, consumeVehicleTeamGaugeCharge, enqueueVehicleTeamGaugeTarget, updateVehicleTeamGauge, consumeVehicleTeamGaugeFullAnimation, teamGaugeSettledAtMs, convertVehicleTeamBoosterSlots, expireVehicleTeamSlotWindow, vehicleSpeedSlotDisabled, teamSlotWindowStartMs } from "../driving/team-gauge.ts";');
   }
   if (name === "ui") {
+    lines.push('import { drawAtlasSlice } from "../ui/atlas-slice.ts";');
     lines.push('import { createTrackPickerWindowClass } from "../ui/track-picker-window.ts";');
     lines.push('import { loadTrackPickerWindowAssets, loadTrackCard } from "../ui/track-picker-window-assets.ts";');
     lines.push('import { createSettingsWindowClass } from "../ui/settings-window.ts";');
@@ -6099,6 +6129,10 @@ const brawlPatches = new Map([
       '      return Object.freeze({ [Pn]: !0, modeId: n, kind: "brawl", team: !1 });\n'],
   ]],
   ["vehicle", [
+    // The exhaust places its smoke with the kart root alone (getWorldQuaternion
+    // updates it); the release walked the kart's 4,000 nodes for every puff.
+    ['    (this.kartObject.updateMatrixWorld(!0),\n      this.kartObject.getWorldQuaternion(this.kartQuaternion));',
+      '    this.kartObject.getWorldQuaternion(this.kartQuaternion); // race-fps'],
     // w40: up to 50 racers and start slots, and the frozen race.brawl.
     ['    (iL(e),\n    G2(n) === "lte" &&',
       '    (iL(e, roomSlotCount(G2(n))), // brawl(lobby)\n    G2(n) === "lte" &&'],

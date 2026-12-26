@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { drawMultiplayerWindowNode, solidFrame, type MultiplayerWindowDrawDependencies,
+import { drawMultiplayerWindowNode, type MultiplayerWindowDrawDependencies,
   type MultiplayerWindowDrawHost, type WindowNodeState,
   type WindowRect } from "./multiplayer-window-draw";
 import type { WindowNode, WindowSprite } from "./multiplayer-window-assets";
@@ -174,16 +174,45 @@ test("多人窗口 BML 绘制与无障碍控件和发行版一致", async () => 
   }
 });
 
-test("frames whose edge margins take the whole piece keep a 1 px middle (no white strip)", () => {
-  const piece = (x: number, width: number) => ({ x, y: 0, width, height: 8 });
-  // InnerFrame: caption and bottom 18 px wide with 9 + 9 margins.
-  const inner = { texture: "frame01", caption: piece(161, 18), bottom: piece(161, 18), captionLeftMargin: 9,
-    captionRightMargin: 9, bottomLeftMargin: 9, bottomRightMargin: 9 };
-  const solid = solidFrame(inner) as typeof inner;
-  assert.deepEqual([solid.captionLeftMargin, solid.captionRightMargin, solid.bottomLeftMargin, solid.bottomRightMargin],
-    [9, 8, 9, 8]);
-  assert.equal(solidFrame(inner), solid, "cached");
-  const normal = { texture: "frame02", caption: piece(257, 20), bottom: piece(257, 20), captionLeftMargin: 6,
-    captionRightMargin: 6, bottomLeftMargin: 6, bottomRightMargin: 6 };
-  assert.equal(solidFrame(normal), normal, "frames with a middle stay as they are");
+test("聊天气泡单独拼好边框再平滑缩放，避免采到图集旁边的白线", () => {
+  const rect = { x: 16, y: 30, width: 140, height: 89 };
+  const balloon = node("Label", rect, { frame: "YellowTalkBalloon" });
+  const atlas = { ownerDocument: { createElement: () => {
+    const buffer = { imageSmoothingEnabled: true };
+    return { getContext: () => buffer };
+  } } };
+  const draws: unknown[][] = [];
+  const context = { imageSmoothingEnabled: true, drawImage: (...args: unknown[]) => draws.push(args) };
+  const host = {
+    options: { state: () => ({}) }, context, paintingOnly: true,
+    textures: new Map(), styles: new Map(), text: () => "",
+    frames: new Map([["YellowTalkBalloon", [{ texture: "frame01" }]]]),
+    images: new Map([["frame01", { image: atlas }]]),
+  } as unknown as MultiplayerWindowDrawHost;
+  const painted: WindowRect[] = [];
+  const dependencies: Partial<MultiplayerWindowDrawDependencies> = {
+    attribute: (entry, key) => (entry as FixtureNode).attributes[key],
+    rectangle: () => rect,
+    paintFrame(buffer, _frame, source, bounds) {
+      assert.equal(source, atlas);
+      assert.notEqual(buffer, context);
+      assert.equal(buffer.imageSmoothingEnabled, false);
+      painted.push(bounds);
+    },
+  };
+  const draw = () => drawMultiplayerWindowNode(host, balloon, rect, new Set(),
+    dependencies as MultiplayerWindowDrawDependencies);
+  draw();
+  rect.x += 0.25;
+  draw();
+  rect.height += 19;
+  draw();
+  assert.deepEqual(painted, [
+    { x: 0, y: 0, width: 140, height: 89 },
+    { x: 0, y: 0, width: 140, height: 108 },
+  ]);
+  assert.equal(draws[0]![0], draws[1]![0]);
+  assert.notEqual(draws[0]![0], draws[2]![0]);
+  assert.deepEqual(draws[1]!.slice(1), [16.25, 30, 140, 89]);
+  assert.equal(context.imageSmoothingEnabled, true);
 });
