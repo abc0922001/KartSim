@@ -1,6 +1,7 @@
 import { tr } from "../i18n/locale";
 import type { MessengerLibrary } from "../ui/messenger-art";
 import { messengerTrayAlert } from "../ui/messenger-tray";
+import { watchRoomInvites, type InviteHost } from "./ready-room-invites";
 import { suspendMessengerWindow, toggleMessengerWindow, type MessengerWindowOptions } from "../ui/messenger-window";
 import { openReadyHouse } from "./ready-house";
 import type { ReadyShopController } from "./ready-shop";
@@ -116,6 +117,7 @@ export interface ReadyFlowController {
     getLibrary(): ReadyLibrary | undefined;
     getBgm(): { playReady(): void } | undefined;
     getProfile(): unknown;
+    setLocalNickname?(name: string): void;
     setProfile(profile: unknown): void;
     saveProfile(): void;
     getRecordFor(key: unknown): unknown;
@@ -133,6 +135,7 @@ export interface ReadyFlowController {
   activeTrackSelect?: ReadyView;
   activeTimeAttackReady?: ReadyView;
   activeTaskbar?: Taskbar;
+  releaseRoomInvites?: () => void;
   activeWindowNotice?: NoticeWindow;
   readyToonEnvironment?: { dispose(): void };
   activeRandomGroup?: RandomTrackGroup;
@@ -284,6 +287,7 @@ export async function enterTimeAttackReady(
       onMessenger: () => {
         void toggleMessengerWindow({
           library: library as unknown as MessengerWindowOptions["library"], root: host.root,
+          currentRoomId: () => (controller as InviteHost).multiplayer?.currentRoomId,
           onHover: () => host.getInterfaceAudio()?.playHover(),
           onActivate: () => host.getInterfaceAudio()?.playClick(),
         }).catch(error => tellPlayer(host.hud,
@@ -324,6 +328,8 @@ export async function enterTimeAttackReady(
         suspendReadyMenus(controller as ReadyMenusController, !visible);
       },
     });
+    controller.releaseRoomInvites ??= watchRoomInvites(controller as InviteHost,
+      library as unknown as MessengerLibrary);
     ensureReadyNoticer(controller as ReadyMenusController);
 
     const view = await dependencies.loadReadyView({

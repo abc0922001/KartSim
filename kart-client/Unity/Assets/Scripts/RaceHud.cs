@@ -12,12 +12,14 @@ namespace KartClient
     {
         /// <summary>The race is laid out at least this wide; on narrower screens all of it shrinks together, as the mobile game's does.</summary>
         const float Width = 1600;
+        internal static float RaceScale(float safeWidth) => Mathf.Min(1, safeWidth / Width);
 
         Text time, lapTime, best, lap, big, completeText;
         RectTransform layer, safe, mapBox;
         RaceDash dash;
         Rect safeArea;
         readonly Image[] slots = new Image[3];
+        readonly RawImage[] teamIcons = new RawImage[3];
         Sprite fullSlot, emptySlot;
         GameObject racing, complete, bestRow;
         TouchPad touch;
@@ -107,7 +109,7 @@ namespace KartClient
                 rect.anchorMin = new Vector2(safeArea.xMin / Screen.width, safeArea.yMin / Screen.height);
                 rect.anchorMax = new Vector2(safeArea.xMax / Screen.width, safeArea.yMax / Screen.height);
             }
-            float unit = 900f / Screen.height, scale = Mathf.Min(1, safeArea.width * unit / Width), wide = safeArea.width * unit / scale;
+            float unit = 900f / Screen.height, scale = RaceScale(safeArea.width * unit), wide = safeArea.width * unit / scale;
             foreach (var field in new[] { layer, Game })
             {
                 field.anchorMin = field.anchorMax = Center;
@@ -171,6 +173,7 @@ namespace KartClient
                 {
                     slots[i] = Icon("touch_slot", layer, BottomRight, i == 2 ? new Vector2(-104, 200) : new Vector2(-24 - i * 160, 30 + i * 8), i == 0 ? 170 : 150);
                     slots[i].enabled = true;
+                    teamIcons[i] = TeamIcon(slots[i].rectTransform);
                 }
 
             Over = Stretch("Over", transform);
@@ -194,6 +197,16 @@ namespace KartClient
         }
 
         // ---- what the race shows
+
+        // The red icon is baked into touch_boost. Put the team icon on the matching empty button instead.
+        internal static RawImage TeamIcon(RectTransform slot)
+        {
+            var icon = At("TeamBooster", slot, Center, Vector2.zero, slot.sizeDelta * 0.7f).gameObject.AddComponent<RawImage>();
+            icon.texture = RaceArt.Picture($"icon/{ItemIdx.TeamBooster}");
+            icon.raycastTarget = false;
+            icon.enabled = false;
+            return icon;
+        }
 
         /// <summary>The race that is set up now.</summary>
         public virtual void SetRace(TrackEntry track, string kart, string driver) { }
@@ -282,7 +295,9 @@ namespace KartClient
                 for (int i = 0; i < slots.Length; i++)
                 {
                     slots[i].gameObject.SetActive(i < state.slotCapacity && mission?.items == null);
-                    slots[i].sprite = i < state.boosterSlots ? fullSlot : emptySlot;
+                    int item = state.BoosterIcon(i);
+                    slots[i].sprite = item == ItemIdx.Booster ? fullSlot : emptySlot;
+                    teamIcons[i].enabled = item == ItemIdx.TeamBooster;
                 }
             WrongWay.Show(Warns && state.raceMs > 0 && !state.Finished);
             map.SetKart(new Vector2(state.position.x, state.position.z), new Vector2(state.forward.x, state.forward.z));

@@ -1,6 +1,6 @@
 """The garage and the window 我的物品 of the desktop interface: Unity/DesktopOnly/webui/garage, called by tools/webui.py.
 Sources: .work/garage-art (tools/export/garage.js: pictures, places, words, karts, films) and the pages garage-*.json in .work/plates (tools/webui/capture.mjs).
-What the phone's garage takes from it is bundled with the app: garage.json and garage.pak. These alone: python3 tools/webui_garage.py"""
+What the phone's garage takes from it is included in the update: garage.json and garage.pak. These alone: python3 tools/webui_garage.py"""
 import io, json, re, shutil, struct
 from PIL import Image
 import webui_solo
@@ -50,12 +50,12 @@ def preparation(plates, out):
     put(layer["ops"], (1600, 900)).crop((x, y, x + w, y + h)).save(out / "prepare.png")
 
 # What the phone's garage shows, of its many pictures; films in their largest size.
-PHONE = re.compile(r"^(parts~3a|partsPiece_|legacy~|film\d+-(180|136)$|cube|best|icon_exceed[BS]|tooltip_icon_.*_b$|tuningBoard_icon_|tuning_mark_\d|tutorial-)")
+PHONE = re.compile(r"^(plates$|parts~3a|partsPiece_|legacy~|film\d+-(180|136)$|cube|best|icon_exceed[BS]|tooltip_icon_.*_b$|tuningBoard_icon_|tuning_mark_\d|tutorial-)")
 
 def phone(desktop, game):
     """garage.json without what only the computer's pages read, and garage.pak: an index and the pictures one after the other."""
     data, index, packed = json.loads((desktop / "garage.json").read_text("utf-8")), {}, bytearray()
-    for name in ("names", "frames", "styles", "bar", "buttons", "cards", "moves", "plates"): data.pop(name, None)
+    for name in ("names", "frames", "styles", "bar", "buttons", "cards", "moves"): data.pop(name, None)
     data["trees"] = {name: {"strings": data["trees"][name]["strings"]} for name in ("scrap", "exchange")}
     for kart in data["karts"].values():
         for name in ("scores", "unique", *(("radar",) if kart.get("grade", 9) > 6 else ())): kart.pop(name, None)  # the web of values is that of the older karts
@@ -149,4 +149,4 @@ def make(plates, art, out):
     (out / "garage.json").write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     phone(out, OUT)
 
-if __name__ == "__main__": phone(OUT.parents[2] / "DesktopOnly/webui/garage", OUT)
+if __name__ == "__main__": phone(OUT.parent / "Unity" / "DesktopOnly/webui/garage", OUT)

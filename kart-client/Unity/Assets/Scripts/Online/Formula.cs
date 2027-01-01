@@ -1,4 +1,6 @@
 using System;
+using Cell = KartBase.Cell;
+using Native = KartBase.Native;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -24,11 +26,24 @@ namespace KartClient
     sealed class FormulaRace
     {
         const int Drivers = 19;
-        [DllImport(KartPhysics.Library)] static extern int kc_struct_size(int index);
-        [DllImport(KartPhysics.Library)] static extern int kc_formula_begin(IntPtr race, int round, double[] tunings, double[] pits, int pitCount);
-        [DllImport(KartPhysics.Library)] static extern void kc_formula_end(IntPtr race);
-        [DllImport(KartPhysics.Library)] static extern int kc_formula_activate(IntPtr race);
-        [DllImport(KartPhysics.Library)] static extern void kc_formula_state(IntPtr race, out FormulaNow now, [Out] FormulaNpc[] npcs, [Out] int[] ids, [Out] int[] finishedMs);
+        static int kc_struct_size(int index) => unchecked((int)Native.Call("kc_struct_size", index));
+        static unsafe int kc_formula_begin(IntPtr race, int round, double[] tunings, double[] pits, int pitCount)
+        {
+            fixed (double* pTunings = tunings)
+            fixed (double* pPits = pits)
+                return unchecked((int)Native.Call("kc_formula_begin", race, round, Cell.In(pTunings, checked(tunings.Length * sizeof(double))), Cell.In(pPits, checked(pits.Length * sizeof(double))), pitCount));
+        }
+        static void kc_formula_end(IntPtr race) => Native.Call("kc_formula_end", race);
+        static int kc_formula_activate(IntPtr race) => unchecked((int)Native.Call("kc_formula_activate", race));
+        static unsafe void kc_formula_state(IntPtr race, out FormulaNow now, FormulaNpc[] npcs, int[] ids, int[] finishedMs)
+        {
+            now = default;
+            fixed (FormulaNow* pNow = &now)
+            fixed (FormulaNpc* pNpcs = npcs)
+            fixed (int* pIds = ids)
+            fixed (int* pFinishedMs = finishedMs)
+                Native.Call("kc_formula_state", race, Cell.Out(pNow, sizeof(FormulaNow)), Cell.Out(pNpcs, checked(npcs.Length * sizeof(FormulaNpc))), Cell.Out(pIds, checked(ids.Length * sizeof(int))), Cell.Out(pFinishedMs, checked(finishedMs.Length * sizeof(int))));
+        }
 
         /// <summary>The round that is raced.</summary>
         public static FormulaRace Current { get; private set; }
@@ -41,6 +56,7 @@ namespace KartClient
         FormulaNow now;
         IntPtr race;
         bool spent;
+        internal bool ConsumedSpace { get; private set; }
 
         public FormulaRace(FormulaStage stage, int round, int level) => (this.stage, Round, this.level) = (stage, round, level);
 
@@ -67,7 +83,7 @@ namespace KartClient
         {
             if (kc_struct_size(14) != Marshal.SizeOf<FormulaNow>() || kc_struct_size(15) != Marshal.SizeOf<FormulaNpc>()) throw new InvalidOperationException("The kartclient library does not match Formula.cs; run native/build.sh again.");
             race = handle;
-            if (kc_formula_begin(race, Round, stage.levels[level].tunings, stage.pits, stage.pits.Length / 9) == 0) throw new InvalidDataException(Marshal.PtrToStringUTF8(KartPhysics.kc_last_error()));
+            if (kc_formula_begin(race, Round, stage.levels[level].tunings, stage.pits, stage.pits.Length / 9) == 0) throw new InvalidDataException(KartPhysics.kc_last_error());
             Array.Clear(stuns, 0, Drivers);
             (Running, Arrived, Between) = (false, false, 0);
             Read();
@@ -92,13 +108,14 @@ namespace KartClient
         {
             var space = Keyboard.current?.spaceKey;
             if (space?.wasPressedThisFrame == true && Running && Ready) { spent = true; Boost(); }
+            ConsumedSpace = spent;
             spent &= space?.isPressed == true;
             return spent ? keys & ~KartKeys.Exceed : keys;
         }
 
         // ---- its display
 
-        string Left => now.leftMs < 0 ? "" : $" {Mathf.CeilToInt(now.leftMs / 1000f)} 秒";
+        string Left => now.leftMs < 0 ? "" : GameLanguage.Translate($" {Mathf.CeilToInt(now.leftMs / 1000f)} 秒");
         public string Status => Paused ? "已暂停" : Arrived ? "已完赛 · 等待其他车手" + Left : now.boosting != 0 ? "激进加速中 · 撞击 NPC" : now.inPit != 0 ? "PIT · 维修区充能" : now.energy >= 1 ? "能量已满 · 可以释放" : "跟随前车积攒能量";
         public bool Ready => now.energy >= 1 && now.boosting == 0 && !Paused && !Arrived;
         /// <summary>The words of the button for the energy; `key` is the key that does the same.</summary>

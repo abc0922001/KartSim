@@ -16,7 +16,7 @@ namespace KartClient
 
         private protected virtual void FrameRoom()
         {
-            Begin(Room.name, () => LeaveRooms(null));
+            Begin(Room.name, () => LeaveRooms(null), literal: true);
             seats = RoomKarts.On(page, server.Address, 1.6f);
             seats.Ready = Fresh;
             faces = false;
@@ -73,13 +73,16 @@ namespace KartClient
             void Button(string text, Look look, float size, Action pressed, int px = 28)
             {
                 var button = Push(live, text, BottomRight, new Vector2(-x, 20), new Vector2(size, 82), look, px, pressed, px > 30);
+                if (px <= 30) button.GetComponentInChildren<Text>().Fitted();
                 if (text is "开始" or "准备") button.GetComponent<PressSound>().kind = PageSounds.Kind.start;
                 x += size + 12;
             }
             bool ready = Me?.ready == true && !Host;
             Button(Host ? "开始" : ready ? "取消准备" : "准备", (Host ? MayStart : Free && !(ready && CountLocked) && Me?.changing != true) ? ready ? Look.Second : Look.Main : Look.Off, 250, Primary, 40);
             bool rotates = RoomGames.Mode(room.gameplay) != null;
-            float small = Mathf.Min(170, (width - x - Left - (room.Team ? 184 : 0)) / ((room.Team ? Host ? 4 : 3 : Host ? 3 : 2) + (rotates ? 1 : 0)) - 12);
+            bool invite = !RoomGames.Tier(room.gameplay);
+            float small = Mathf.Min(170, (width - x - Left - (room.Team ? 184 : 0)) / ((room.Team ? Host ? 4 : 3 : Host ? 3 : 2) + (rotates ? 1 : 0) + (invite ? 1 : 0)) - 12);
+            if (invite) Button("邀请好友", Free && room.members.Length < room.capacity ? Look.Second : Look.Off, small, InviteFriends, 25);
             if (rotates) Button("模式信息", Look.Second, small, () => ShowMode(room.gameplay));
             if (Host) Button("选择赛道", MayChooseTrack ? Look.Second : Look.Off, small, ChangeTrack);
             Button("我的物品", MayDress ? Look.Second : Look.Off, small, () => Change(OpenInventory));
@@ -110,6 +113,8 @@ namespace KartClient
             Framed(seat, own ? Yellow : color, Color.Lerp(color, Color.white, 0.25f), Color.Lerp(color, NavyDeep, 0.6f), 10, own ? 5 : 3);
             // The web client's pictures have much air around the kart.
             float picture = Mathf.Min(size.x * 1.45f, size.y * 1.15f);
+            // Leave the name and ribbon clear on short cards. The helmet reaches about 54% above the kart's anchor.
+            if (member.gm) picture = Mathf.Min(picture, (size.y - 46 - 78) / 0.54f);
             seats.Show(seat, Bottom, new Vector2(0, 46 - picture * 0.36f), new Vector2(picture, picture * RoomKarts.Height / RoomKarts.Width), member.playerId);
             Label(member.name, seat, new Vector2(0.5f, 1), new Vector2(0, -4), new Vector2(size.x - 16, 38), 26, TextAnchor.MiddleCenter, Color.white).Fitted().Outlined(Ground, 1.5f).Marked(member).supportRichText = false;
             if (Room.gameplay == "roadblock") Label(RoomCards.Runner(Room, member) ? "红方" : "蓝方", seat, TopLeft, new Vector2(12, -44), new Vector2(90, 34), 26, TextAnchor.MiddleLeft, Color.white, true).Outlined(color, 2);
@@ -122,12 +127,13 @@ namespace KartClient
                 Shape(strip, above, below, 14, 14);
                 Label(sign, strip, Center, Vector2.zero, strip.sizeDelta, 25, TextAnchor.MiddleCenter, host && !member.changing ? Brown : Color.white, true);
             }
+            if (member.gm) DeveloperBadge.Show(seat, size.y - 74, 110, 30, 21, Room.gameplay == "roadblock" ? 76 : 54);
             if (Bubble(member) is { } said)
             {
                 string text = RoomModes.Wrapped(said);
-                var balloon = At("Bubble", seat, new Vector2(0.5f, 1), new Vector2(0, -44), new Vector2(Mathf.Min(size.x - 16, 236), 18 + 29 * text.Split('\n').Length));
+                var balloon = At("Bubble", seat, new Vector2(0.5f, 1), new Vector2(0, member.gm ? -80 : -44), new Vector2(Mathf.Min(size.x - 16, 236), 18 + 29 * text.Split('\n').Length));
                 Round(balloon, Color.white, new Color(0.92f, 0.95f, 1), 14);
-                Label(text, balloon, Center, Vector2.zero, balloon.sizeDelta - new Vector2(12, 8), 24, TextAnchor.MiddleLeft, Ink).Fitted().supportRichText = false;
+                Label(text, balloon, Center, Vector2.zero, balloon.sizeDelta - new Vector2(12, 8), 24, TextAnchor.MiddleLeft, Ink).Literal().Fitted().supportRichText = false;
             }
             Clickable(seat.GetComponent<Slant>(), () => LookAtSeat(member));
         }

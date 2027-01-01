@@ -13,8 +13,6 @@ namespace KartClient
         const float Left = Menus.Left, Inner = Menus.SideWidth + 30;
         static readonly (string id, string name, string sign, Color color)[] currencies =
             { ("coupon", "点券", "券", new Color(0.25f, 0.55f, 1)), ("lucci", "金币", "金", new Color(0.98f, 0.68f, 0.08f)), ("koin", "K币", "K", new Color(0.95f, 0.38f, 0.42f)) };
-        static readonly (int category, string name)[] kinds =
-            { (3, "卡丁车"), (1, "角色"), (21, "宠物"), (52, "飞行宠物"), (9, "气球"), (11, "头饰"), (8, "眼镜"), (16, "手杖"), (26, "炫光"), (2, "喷漆"), (70, "染色剂") };
         // Taking these off would leave the driver without a kart, a body or a colour.
         static readonly int[] always = { 1, 2, Server.KartSlot, 70 };
 
@@ -57,10 +55,10 @@ namespace KartClient
             finally { busy = false; }
         }
 
-        RectTransform Begin(string title, Action backTo)
+        RectTransform Begin(string title, Action backTo, bool literal = false)
         {
             dialog = null;
-            page = menus.Begin(title, WindowFirst(backTo), Menus.Behind.Page);
+            page = menus.Begin(title, WindowFirst(backTo), Menus.Behind.Page, literal);
             if (toast) toast.SetAsLastSibling();
             return page;
         }
@@ -86,7 +84,7 @@ namespace KartClient
         /// <summary>A new level is told on the page, or over the race that hides the pages.</summary>
         private protected void Higher(Progress now, Action<string> tell)
         {
-            string text = $"升级啦！Lv.{now.level}{(string.IsNullOrEmpty(now.gloveName) ? "" : $" · {now.gloveName}")}";
+            string text = $"升级啦！Lv.{now.level}{(string.IsNullOrEmpty(now.gloveName) ? "" : $" · {GameLanguage.Translate(now.gloveName)}")}";
             if (menus.Safe.gameObject.activeInHierarchy) tell(text); else GameWindow.Toast(RaceGame.Current.Hud.transform, text, 5);
         }
 
@@ -99,8 +97,15 @@ namespace KartClient
         public virtual async Awaitable Resume()
         {
             if (!server.HasToken) return;
+            // Reconnecting and downloading the last track are independent of installing an update.
+            ShowTitle();
+            var shade = new Color(0.04f, 0.07f, 0.18f, 0.68f);
+            var wait = Over(shade, shade, false);
+            Label("正在恢复登录…", wait, Center, Vector2.zero, new Vector2(520, 80), 34, TextAnchor.MiddleCenter, Color.white);
+            RaceGame.Current.FirstPageReady();
             try { await Arrive(); }
             catch (ServerException refused) { Tell(refused.Message); }
+            finally { if (wait) UnityEngine.Object.Destroy(wait.gameObject); }
         }
 
         private protected async Awaitable Arrive()
@@ -178,15 +183,32 @@ namespace KartClient
 
         // ---- account
 
+        /// <summary>Also available before signing in. Each language keeps its own name.</summary>
+        static void PhoneLanguages(Transform parent, Vector2 corner, Vector2 at, Action redraw)
+        {
+            var row = At("Languages", parent, corner, at, new Vector2(484, 72));
+            for (int i = 0; i < GameLanguage.Names.Length; i++)
+            {
+                int index = i;
+                Push(row, GameLanguage.Names[i], TopLeft, new Vector2(166 * i, 0), new Vector2(152, 72),
+                    i == GameLanguage.Index ? Look.Main : Look.Second, 30, () =>
+                    {
+                        if (index == GameLanguage.Index) return;
+                        GameLanguage.Select(index);
+                        redraw();
+                    });
+            }
+        }
+
         void ShowAccount()
         {
             var screen = Begin("我的账号", home);
             Money(-24);
             var me = server.Me;
-            var both = At("Both", screen, Center, new Vector2(0, 20), new Vector2(1074, 470));
-            var card = At("Card", both, TopLeft, Vector2.zero, new Vector2(330, 470));
+            var both = At("Both", screen, Center, new Vector2(0, 20), new Vector2(1074, 552));
+            var card = At("Card", both, TopLeft, Vector2.zero, new Vector2(330, 552));
             Body(card, Pale, new Color(0.3f, 0.5f, 0.95f));
-            Label(me.account.nickname, card, new Vector2(0.5f, 1), new Vector2(0, -4), new Vector2(310, 40), 28, TextAnchor.MiddleCenter, Color.white).Fitted();
+            Label(me.account.nickname, card, new Vector2(0.5f, 1), new Vector2(0, -4), new Vector2(310, 40), 28, TextAnchor.MiddleCenter, Color.white).Literal().Fitted();
             ItemPicture.Show(card, Center, new Vector2(0, 0), new Vector2(290, 330), 1, Worn(1) > 0 ? Worn(1) : 2, "person");
             Tag(card, $"Lv. {me.progress.level}");
             var lines = new[]
@@ -195,22 +217,30 @@ namespace KartClient
                 ("经验", me.progress.nextLevelExp > 0 ? $"{me.progress.exp:N0} / {me.progress.nextLevelExp:N0}" : $"{me.progress.exp:N0}"),
                 ("联机战绩", $"{me.stats.races} 场，{me.stats.wins} 胜，{me.stats.podiums} 次前三"), ("服务器", server.Address),
             };
-            var sheet = Menus.Sheet(both, "车手资料", TopRight, Vector2.zero, new Vector2(720, 470));
+            var sheet = Menus.Sheet(both, "车手资料", TopRight, Vector2.zero, new Vector2(720, 552));
             for (int i = 0; i < lines.Length; i++)
             {
                 Label(lines[i].Item1, sheet, TopLeft, new Vector2(36, -66 - i * 62), new Vector2(150, 60), 26, TextAnchor.MiddleLeft, new Color(0.4f, 0.47f, 0.68f));
-                Label(lines[i].Item2, sheet, TopLeft, new Vector2(200, -66 - i * 62), new Vector2(490, 60), 29, TextAnchor.MiddleLeft, Ink).Fitted();
+                Label(lines[i].Item2, sheet, TopLeft, new Vector2(200, -66 - i * 62), new Vector2(490, 60), 29, TextAnchor.MiddleLeft, Ink).Literal(i == 0).Fitted();
             }
-            Volumes(sheet, -384);
-            Push(screen, $"局内显示自己的飞行宠物：{(RiderWear.PetInRace ? "开" : "关")}", BottomLeft, new Vector2(48, 36), new Vector2(500, 88), Look.Second, 32, () =>
+            Push(sheet, "修改昵称", TopLeft, new Vector2(36, -382), new Vector2(212, 70), Look.Main, 28, EditNickname);
+            Push(sheet, "设置", TopLeft, new Vector2(262, -382), new Vector2(188, 70), Look.Second, 28, ShowPhoneSettings);
+            Push(sheet, "删除账号", TopRight, new Vector2(-36, -382), new Vector2(220, 70), Look.Second, 26, RemoveAccount);
+            Label("语言", sheet, TopLeft, new Vector2(36, -460), new Vector2(150, 72), 26, TextAnchor.MiddleLeft, Dim);
+            PhoneLanguages(sheet, TopLeft, new Vector2(200, -460), ShowAccount);
+            // All four actions fit beside one another on a 4:3 tablet as well as a wide phone.
+            float width = Mathf.Min(240, (screen.rect.width - 2 * Left - 54) / 4.8f);
+            float petWidth = DriveInput.HasTouch ? 1.8f * width : 500;
+            if (DriveInput.HasTouch)
+                Push(screen, "自定义按键", BottomLeft, new Vector2(Left + petWidth + 18, 36), new Vector2(width, 88), Look.Main, 31, () => menus.ShowTouchLayout(ShowAccount));
+            Push(screen, $"局内显示自己的飞行宠物：{(RiderWear.PetInRace ? "开" : "关")}", BottomLeft, new Vector2(Left, 36), new Vector2(petWidth, 88), Look.Second, 28, () =>
             {
-                PlayerPrefs.SetInt(RiderWear.PetKey, (RiderWear.PetInRace ^= true) ? 1 : 0);
-                PlayerPrefs.Save();
+                TogglePet();
                 ShowAccount();
             });
-            if (!me.onboarded) Push(screen, "领取礼包", BottomRight, new Vector2(-306, 36), new Vector2(240, 88), Look.Main, 32, ShowCreate);
-            else Push(screen, "刷新", BottomRight, new Vector2(-306, 36), new Vector2(240, 88), Look.Second, 32, () => Run(async () => { await server.Refresh(); ShowAccount(); }));
-            Push(screen, "退出登录", BottomRight, new Vector2(-48, 36), new Vector2(240, 88), Look.Second, 32, () => Run(async () => { await server.Leave(); home(); Tell("已退出登录"); }));
+            if (!me.onboarded) Push(screen, "领取礼包", BottomRight, new Vector2(-Left - width - 18, 36), new Vector2(width, 88), Look.Main, 32, ShowCreate);
+            else Push(screen, "刷新", BottomRight, new Vector2(-Left - width - 18, 36), new Vector2(width, 88), Look.Second, 32, () => Run(async () => { await server.Refresh(); ShowAccount(); }));
+            Push(screen, "退出登录", BottomRight, new Vector2(-Left, 36), new Vector2(width, 88), Look.Second, 32, () => Run(async () => { await server.Leave(); home(); Tell("已退出登录"); }));
         }
 
         // ---- cards
@@ -234,11 +264,11 @@ namespace KartClient
         }
 
         /// <summary>The yellow flag under the name: new, popular.</summary>
-        static void Flag(RectTransform card, string text)
+        static Text Flag(RectTransform card, string text)
         {
             var flag = At("Flag", card, TopLeft, new Vector2(2.5f, -48), new Vector2(text.Length * 23 + 32, 32));
             Shape(flag, new Color(1, 0.95f, 0.45f), new Color(1, 0.86f, 0.2f), 14);
-            Label(text, flag, TopLeft, new Vector2(10, 0), flag.sizeDelta, 21, TextAnchor.MiddleLeft, Brown);
+            return Label(text, flag, TopLeft, new Vector2(10, 0), flag.sizeDelta, 21, TextAnchor.MiddleLeft, Brown);
         }
 
         static void InUse(RectTransform card)
@@ -332,28 +362,24 @@ namespace KartClient
             Find(search, text => { search = text; ShowShop(); });
 
             var goods = (search != "" ? server.Catalog.items.Where(item => Matches(item.name, search)) : Goods(shown, sub)).ToArray();
-            Grid(goods.Length, search != "" ? "没有找到这个名字" : "这一类没有在售的商品", 166, 268, (card, i) =>
+            ShowShopGrid(goods);
+        }
+
+        static string ShopMark(ShopItem item) => item.marks == null ? null : item.marks.Contains("new") ? "新品"
+            : item.marks.Contains("hot") ? "热门" : item.marks.Contains("discount") ? "折扣" : null;
+
+        static Text ShopPrice(RectTransform card, string currency)
+        {
+            var price = At("Price", card, Bottom, new Vector2(0, 2.5f), new Vector2(card.sizeDelta.x - 5, 48));
+            if (currency == null)
             {
-                var item = goods[i];
-                var offer = item.Shown;
-                Clickable(ItemCard(card, item, 54), () => ShowItem(item, null, ShowShop));
-                bool owned = server.Own(item.category, item.itemId) != null;
-                var price = At("Price", card, Bottom, new Vector2(0, 2.5f), new Vector2(card.sizeDelta.x - 5, 48));
-                if (owned && !item.isAdditional)
-                {
-                    Shape(price, new Color(0.4f, 0.7f, 1), new Color(0.28f, 0.55f, 0.98f));
-                    Label("已拥有", price, Center, Vector2.zero, price.sizeDelta, 26, TextAnchor.MiddleCenter, Color.white);
-                }
-                else
-                {
-                    Shape(price, Yellow, YellowDeep);
-                    Cover(price, Pattern.Kind.Stripes, 44, new Color(1, 1, 1, 0.16f), Pattern.Fade.None);
-                    Coin(price, new Vector2(0, 0.5f), new Vector2(12, 0), 34, offer.currency);
-                    Label($"{offer.price:N0}", price, Center, new Vector2(14, 0), price.sizeDelta, 29, TextAnchor.MiddleCenter, Brown);
-                }
-                string mark = item.marks == null ? null : item.marks.Contains("new") ? "新品" : item.marks.Contains("hot") ? "热门" : item.marks.Contains("discount") ? "折扣" : null;
-                if (mark != null) Flag(card, mark);
-            });
+                Shape(price, new Color(0.4f, 0.7f, 1), new Color(0.28f, 0.55f, 0.98f));
+                return Label("已拥有", price, Center, Vector2.zero, price.sizeDelta, 26, TextAnchor.MiddleCenter, Color.white);
+            }
+            Shape(price, Yellow, YellowDeep);
+            Cover(price, Pattern.Kind.Stripes, 44, new Color(1, 1, 1, 0.16f), Pattern.Fade.None);
+            Coin(price, new Vector2(0, 0.5f), new Vector2(12, 0), 34, currency);
+            return Label("", price, Center, new Vector2(14, 0), price.sizeDelta, 29, TextAnchor.MiddleCenter, Brown);
         }
 
         /// <summary>The row of parts under the bar, over a line.</summary>
@@ -396,26 +422,38 @@ namespace KartClient
             try { await server.ClaimFreeCoupons(request); }
             catch (ServerException refused) when (refused.Code == "NETWORK_ERROR") { await server.ClaimFreeCoupons(request); }
             if (page == from) { if (menus.AtHome) home(); else ShowShop(); }
-            Tell("已领取 " + string.Join("  ", new[] { (gift.coupon, "点券"), (gift.lucci, "金币"), (gift.koin, "K币") }.Where(g => g.Item1 > 0).Select(g => $"{g.Item2} +{g.Item1:N0}")));
+            Tell("已领取 " + string.Join("  ", new[] { (gift.coupon, "点券"), (gift.lucci, "金币"), (gift.koin, "K币") }.Where(g => g.Item1 > 0).Select(g => $"{GameLanguage.Translate(g.Item2)} +{g.Item1:N0}")));
         });
+
+        static RectTransform GridView(RectTransform parent, float left, float below, float under)
+        {
+            var view = Stretch("Grid", parent);
+            view.offsetMin = new Vector2(left, under);
+            view.offsetMax = new Vector2(-18, -below);
+            view.gameObject.AddComponent<RectMask2D>();
+            Shape(view, Color.clear, Color.clear).raycastTarget = true;  // also drag between the cards
+            return view;
+        }
+
+        static RectTransform GridContent(RectTransform view, int count, float height, float least, out int columns, out int rows, out float cell)
+        {
+            Canvas.ForceUpdateCanvases();
+            float width = view.rect.width - 8;
+            columns = Mathf.Max(1, Mathf.FloorToInt((width + 14) / least));
+            rows = (count + columns - 1) / columns;
+            cell = (width + 14) / columns;
+            return At("Content", view, TopLeft, Vector2.zero, new Vector2(width, rows * height + 30));
+        }
 
         /// <summary>A scrolling field of cards. Only the rows in sight exist, as a tab may hold thousands. The `main` one of a page is what Again keeps the place of.</summary>
         void Grid(int count, string empty, float below, float height, Action<RectTransform, int> fill, float left = Inner, float least = 234, RectTransform into = null, float under = 0, bool main = false)
         {
             main |= !into;
             if (main) grid = null;
-            var view = Stretch("Grid", into ? into : page);
-            view.offsetMin = new Vector2(left, under);
-            view.offsetMax = new Vector2(-18, -below);
-            view.gameObject.AddComponent<RectMask2D>();
-            var ground = Shape(view, Color.clear, Color.clear);
-            ground.raycastTarget = true;  // to be dragged between the cards too
+            var view = GridView(into ? into : page, left, below, under);
             if (count == 0) { Label(empty, view, Center, Vector2.zero, new Vector2(700, 60), 32, TextAnchor.MiddleCenter, Soft); return; }
-            Canvas.ForceUpdateCanvases();
-            float width = view.rect.width - 8;
-            int columns = Mathf.Max(1, Mathf.FloorToInt((width + 14) / least)), rows = (count + columns - 1) / columns;
-            float cell = (width + 14) / columns;
-            var content = At("Content", view, TopLeft, Vector2.zero, new Vector2(width, rows * height + 30));
+            var content = GridContent(view, count, height, least, out int columns, out int rows, out float cell);
+            float width = content.sizeDelta.x;
             var scroll = view.gameObject.AddComponent<ScrollRect>();
             scroll.content = content;
             scroll.viewport = view;
@@ -454,6 +492,7 @@ namespace KartClient
 
         private protected void Close()
         {
+            if (submitting) return;
             if (dialog) UnityEngine.Object.Destroy(dialog.gameObject);
             (dialog, beneath) = (beneath, null);
             if (dialog) dialog.gameObject.SetActive(true);
@@ -483,7 +522,7 @@ namespace KartClient
         }
 
         /// <summary>A light card with a dark head and a cross.</summary>
-        RectTransform Window(string title, RectTransform stage, Vector2 size)
+        RectTransform Window(string title, RectTransform stage, Vector2 size, bool literalTitle = false)
         {
             var card = At("Item", stage, Center, new Vector2(0, -20), size);
             card.localScale *= Mathf.Min(1, (page.rect.width - 24) / size.x);
@@ -492,7 +531,7 @@ namespace KartClient
             var head = At("Head", card, TopLeft, new Vector2(3, -3), new Vector2(size.x - 6, 72));
             Shape(head, new Color(0.2f, 0.3f, 0.6f), Navy);
             Cover(head, Pattern.Kind.Checker, 60, new Color(1, 1, 1, 0.05f), Pattern.Fade.ToLeft, 0.4f);
-            Label(title, head, TopLeft, new Vector2(30, 0), new Vector2(size.x - 190, 72), 38, TextAnchor.MiddleLeft, Color.white, true).Fitted();
+            Label(title, head, TopLeft, new Vector2(30, 0), new Vector2(size.x - 190, 72), 38, TextAnchor.MiddleLeft, Color.white, true).Literal(literalTitle).Fitted();
             var cross = At("Close", head, TopRight, Vector2.zero, new Vector2(90, 72));
             Clickable(Shape(cross, Color.clear, Color.clear), Close);
             Label("×", cross, Center, new Vector2(0, 3), cross.sizeDelta, 60, TextAnchor.MiddleCenter, Color.white);
@@ -501,6 +540,7 @@ namespace KartClient
 
         void ShowItem(ShopItem item, OwnedItem owned, Action refresh)
         {
+            bool inventoryKart = owned != null && owned.category == Server.KartSlot && owned.itemId > 0 && owned.source != "starter";
             owned ??= server.Own(item.category, item.itemId);
             var shade = new Color(0.04f, 0.07f, 0.18f, 0.78f);
             var card = Window(item.name, Over(shade, shade), new Vector2(1090, 680));
@@ -514,6 +554,12 @@ namespace KartClient
             var text = Label((item.desc ?? "").Replace("|", "\n"), card, TopLeft, new Vector2(30, -404), new Vector2(396, 250), 21, TextAnchor.UpperLeft, new Color(0.33f, 0.4f, 0.6f));
             text.supportRichText = false;
             text.Fitted();
+
+            if (inventoryKart)
+            {
+                text.rectTransform.sizeDelta = new Vector2(396, 155);
+                Push(card, "删除车辆", BottomLeft, new Vector2(30, 26), new Vector2(396, 88), Look.Second, 30, () => RemoveKart(item, owned));
+            }
 
             var offers = forever || item.offers == null ? Array.Empty<Offer>() : item.offers;
             var chosen = offers.FirstOrDefault(offer => offer.offerId == item.displayOfferId) ?? offers.FirstOrDefault();
@@ -536,7 +582,7 @@ namespace KartClient
                     float middle = high - 8;
                     Label(offer.Term, row, TopLeft, new Vector2(24, 0), new Vector2(150, middle), 28, TextAnchor.MiddleLeft, Ink);
                     if (offer.minExp > 0) Label($"需经验 {offer.minExp:N0}", row, TopLeft, new Vector2(180, 0), new Vector2(200, middle), 21, TextAnchor.MiddleLeft, new Color(0.8f, 0.35f, 0.2f));
-                    else if (!string.IsNullOrEmpty(offer.discountLabel)) Label($"{offer.discountLabel}  原价 {offer.originalPrice:N0}", row, TopLeft, new Vector2(180, 0), new Vector2(200, middle), 21, TextAnchor.MiddleLeft, new Color(0.9f, 0.4f, 0.1f));
+                    else if (!string.IsNullOrEmpty(offer.discountLabel)) Label($"{GameLanguage.Translate(offer.discountLabel)}  原价 {offer.originalPrice:N0}", row, TopLeft, new Vector2(180, 0), new Vector2(200, middle), 21, TextAnchor.MiddleLeft, new Color(0.9f, 0.4f, 0.1f));
                     Coin(row, new Vector2(1, 0.5f), new Vector2(-150, 0), 36, offer.currency);
                     Label($"{offer.price:N0}", row, TopRight, new Vector2(-24, 0), new Vector2(120, middle), 30, TextAnchor.MiddleRight, Ink);
                 }
@@ -595,7 +641,7 @@ namespace KartClient
             Round(disc, new Color(1, 0.9f, 1, 0.95f), new Color(0.75f, 0.5f, 1, 0.75f), 165);
             ItemPicture.Show(stage, Center, Vector2.zero, new Vector2(340, 240), item.category, item.itemId, item.kind);
             Label("恭喜获得", stage, Center, new Vector2(0, 280), new Vector2(900, 120), 84, TextAnchor.MiddleCenter, Color.white, true).Outlined(new Color(0.15f, 0.55f, 1), 4);
-            Label($"{item.name}（{offer.Term}）", stage, Center, new Vector2(0, -210), new Vector2(900, 50), 34, TextAnchor.MiddleCenter, Color.white);
+            Label($"{GameLanguage.Translate(item.name)}（{GameLanguage.Translate(offer.Term)}）", stage, Center, new Vector2(0, -210), new Vector2(900, 50), 34, TextAnchor.MiddleCenter, Color.white);
             var owned = server.Own(item.category, item.itemId);
             if (owned != null && server.Equipped.TryGetValue(item.category, out int worn) && worn != item.itemId)
                 Push(stage, "立即装备", Center, new Vector2(0, -286), new Vector2(250, 76), Look.Main, 32, () => Wear(item, owned, true, refresh));
@@ -638,13 +684,13 @@ namespace KartClient
             Money(-24);
             var present = server.Owned.Select(o => o.category).ToHashSet();
             var side = new List<(string id, string name)> { ("0", "全部") };
-            side.AddRange(kinds.Where(k => present.Contains(k.category)).Select(k => (k.category.ToString(), k.name)));
-            if (present.Any(category => kinds.All(k => k.category != category))) side.Add(("-1", "其他"));
+            side.AddRange(InventoryTabs.Kinds.Where(k => present.Contains(k.category)).Select(k => (k.category.ToString(), k.name)));
+            if (present.Any(category => InventoryTabs.Shelf(category) < 0)) side.Add(("-1", "其他"));
             if (side.All(s => s.id != kind.ToString())) kind = 0;
             menus.Sidebar(side, kind.ToString(), id => { kind = int.Parse(id); ShowInventory(); }, 80);
             Label("装备会同步到网页版。比赛里看得到车、角色、颜色、气球、头饰、眼镜、手杖和炫光。", page, TopLeft, new Vector2(Inner, -92), new Vector2(900, 40), 22, TextAnchor.MiddleLeft, Soft);
             if (!Abroad) Push(page, "车库", BottomLeft, new Vector2(18, 24), new Vector2(174, 62), Look.Main, 27, ShowGarage);
-            var items = server.Owned.Where(o => kind == 0 || o.category == kind || kind == -1 && kinds.All(k => k.category != o.category)).OrderByDescending(Wearing).ToArray();
+            var items = server.Owned.Where(o => kind == 0 || o.category == kind || kind == -1 && InventoryTabs.Shelf(o.category) < 0).OrderByDescending(Wearing).ToArray();
             Grid(items.Length, "这里还是空的", 136, 262, (card, i) =>
             {
                 var one = items[i];

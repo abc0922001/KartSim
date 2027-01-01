@@ -133,6 +133,20 @@ node --import tsx tools/export-economy-data.mjs --out DIR  # 写到其他目录�
 
 工具直接运行浏览器的资源库与 `loadTimeAttackGarageCatalog`，保证商店与车库目录一致（赛道表取自 `timeAttackTrackCatalog()`）。三个文件都带内容 SHA-256 版本号；目录版本就是 `GET /api/shop/catalog` 的 `ETag`。重新生成后要重新构建并重启 kart-data（`go test ./internal/data/economy` 会校验版本号与内容一致）。
 
+### 竞速房间的随机赛道
+
+房主选择随机卡后，房间保留 `randomTrackCode`，开赛时由游戏节点抽出本局的 `race.trackId`。代码 3–7 分别对应国服 `randomTrack@cn.bml` 的五个人气组（极易到极难）。同一条赛道可以在多个组里出现。极易还包括六条允许参加竞速的道具图。代码 0、40、8、30 分别是全部、竞速、新图、反方向随机。新图卡只预览前十张，抽取使用完整名单。
+
+网页选图器和服务端导出工具共用 `timeAttackRandomTrackGroups`。竞速随机会排除国服标记为屏蔽、不可选或仅训练的赛道。服务器在所选组内排除管理员停用的地图后等概率抽取，整组停用时返回 `NO_ENABLED_TRACKS`。道具赛和有专属赛道的玩法仍用各自的名单。
+
+更新赛道资源后，在有完整 p3553 合并表的工作树中运行以下命令。提交生成的 `internal/game/lobby/speed-random-tracks.json`，再重新构建并更新 `kart-data` 和所有游戏节点。
+
+```sh
+cd client
+node --import tsx tools/export-speed-random-tracks.mjs
+node --import tsx tools/export-speed-random-tracks.mjs --check
+```
+
 ### 道具赛数据（概率表与道具赛道）
 
 游戏节点运行道具赛（道具个人赛 / 组队道具赛，规则见 [`../client/ITEM_MODE.md`](../client/ITEM_MODE.md)，协议见 [`../SERVER_PROTOCOL.md`](../SERVER_PROTOCOL.md)“本地新增：道具赛”）所需的数据 `internal/game/itemmode/itemmode.json` 同样由导出工具从 `mirror/p3553` 生成并 `go:embed` 编入 kart-game，**不要手改**：个人 `item/slot/itemProb_indi@zz.bml`（14 种）与组队 `itemProb_team2@cn.bml`（19 种）的 top/high/mid/low 权重、`zeta_/cn/content/itemGameRestrictionItemCount.xml` 的获得上限（道具锁、天使、闪电每局 2 次，加速器不限）、这 19 种道具 `item.bml` 第一组状态的时长（毫秒）、道具房间可选的 187 条赛道（158 条道具图含 5 条道具专用图，加 29 条反向；与浏览器道具房间的选图目录完全一致，每条都有道具箱）、随机码 3–7/0/8/30 对应的道具随机池，以及默认赛道（道具 hot1 第一条）。
@@ -404,6 +418,8 @@ smoke 类脚本会在所连集群的 MySQL 中留下测试账号、档案、赛�
 
 ### 数据服务公网 API（`:8787`）
 
+改名、注销和删除车辆都要求退出多人大厅、游戏和小屋。在线或小屋仍有访客时返回 409 `ACCOUNT_IN_USE`。仅连接好友聊天不会阻止操作。删除类请求只作用于当前会话，确认字段不符返回 400 `INVALID_CONFIRMATION`。
+
 所有路由使用同一 CORS 策略（可信 origin 的任意端口；方法 GET/PUT/POST/OPTIONS；头 Content-Type、Authorization、X-Profile-Key）。错误体为 `{"error":"CODE"}`；未知错误 500 `INTERNAL_ERROR`；JSON 解析失败 400 `INVALID_REQUEST`；请求体上限 8 MiB。
 
 | 路径 | 用途 |
@@ -412,9 +428,12 @@ smoke 类脚本会在所连集群的 MySQL 中留下测试账号、档案、赛�
 | `GET /multiplayer/auth/config` | `{"loginRequired":true,"backendOrigin":…,"registration":"open","guests":false}`；经可信反向代理（`X-Forwarded-Host`）时 `backendOrigin` 为 `null`；设置了 `KART_PUBLIC_ORIGIN` 时返回它；不可信主机 400 `INVALID_HOST` |
 | `POST /multiplayer/auth/guest-name` | `{"name"}` → `{"available"}`：名字合法、不是账号昵称且不在任何游戏服在线；非法 400 `INVALID_GUEST_NAME`（只在开启游客时有用） |
 | `POST /multiplayer/auth/register` | `{"username","nickname","password","invite"?}` → `{"account","token"}`（注册即登录）。用户名 `[A-Za-z0-9_]{3,24}`、昵称 ≤ 16 字、密码 8–128 位，否则 400 `INVALID_ACCOUNT_FIELDS`；`invite` 模式缺少或无效邀请码、`KART_ADMIN_USERNAMES` 中的用户名（任何模式）没有有效邀请码、或开放模式填写了无效邀请码（填写的会被消耗）时 400 `INVALID_INVITE`；`closed` 403 `REGISTRATION_CLOSED`；重名 409 `USERNAME_TAKEN`/`NICKNAME_TAKEN`；限流 429 `TOO_MANY_ATTEMPTS`（见“限流与反向代理”） |
-| `POST /multiplayer/auth/login` | 登录，返回 43 字符会话 token（有效 30 天）；限流 429 `TOO_MANY_ATTEMPTS`（按客户端 IP，失败按用户名与客户端网段）。密码正确但账号被封禁时 403 `ACCOUNT_BANNED`，响应体 `{"error":"ACCOUNT_BANNED","until":毫秒,"reason":"…"}`。**单点登录**：登录成功会结束该账号的其他所有会话——旧 token 之后的请求得到 401 `SESSION_REPLACED`（7 天内，之后为 `LOGIN_REQUIRED`），旧会话的好友聊天与小屋 WebSocket 立即以 4001 关闭，在游戏服上的旧会话在下一次心跳（≤ 5 秒）时被断开（`conflicts`），新登录可以立刻进入游戏服。浏览器收到 `SESSION_REPLACED` 时提示“您的账号已在其他地方登录”并回到登录页。管理员在管理页面登录（请求体带 `"console": true`）不结束游戏中的会话；普通账号带它没有效果 |
+| `POST /multiplayer/auth/login` | 登录，返回 43 字符会话 token（有效 30 天）；限流 429 `TOO_MANY_ATTEMPTS`（按客户端 IP，失败按用户名与客户端网段）。密码正确但账号被封禁时 403 `ACCOUNT_BANNED`，响应体 `{"error":"ACCOUNT_BANNED","until":毫秒,"reason":"…"}`。**单点登录**：登录成功会结束该账号的其他所有会话——旧 token 之后的请求得到 401 `SESSION_REPLACED`（7 天内，之后为 `LOGIN_REQUIRED`），旧会话的好友聊天与小屋 WebSocket 立即以 4001 关闭，[全局大厅](GLOBAL_LOBBY.md#同一账号重新进入)立即断开旧连接、移除旧席位，新登录可直接进入。若同一比赛或卡丁城节点还有旧连接，节点核对新玩家 ID 后立即替换。其他残留连接由心跳清理。浏览器收到 `SESSION_REPLACED` 时提示“您的账号已在其他地方登录”并回到登录页。管理员在管理页面登录（请求体带 `"console": true`）不结束游戏中的会话；普通账号带它没有效果 |
 | `GET /multiplayer/auth/me` | Bearer token 查询账号 |
-| `POST /multiplayer/auth/nickname`、`/multiplayer/auth/logout` | 改名、退出 |
+| `POST /multiplayer/auth/nickname` | Bearer，`{"nickname":"新昵称"}` → `{"account":…}`。不更改登录用户名。昵称最多 16 字，已占用返回 `NICKNAME_TAKEN`。 |
+| `POST /multiplayer/auth/logout` | 退出当前登录。 |
+| `POST /api/account/delete` | Bearer，`{"username":"当前登录用户名","password":"当前密码","confirm":"DELETE"}` → `{"ok":true}`。永久注销，撤销所有会话，清除个人进度、背包、档案及个人榜单。原用户名和昵称可重新注册，获得全新账号。匿名占位保留双方聊天、共享赛果、已使用邀请码、已发布地图和审计记录的关联。管理员与 GM 受保护（`ACCOUNT_PROTECTED`），有车队、情侣或待处理的收件礼物时返回 `ACCOUNT_LINKED`。 |
+| `POST /api/inventory/delete-kart` | Bearer，`{"itemId":1,"quantity":2,"confirm":"DELETE"}` → `{"ok":true}`。每次只移除一辆，不返还货币。quantity 是确认时持有的总数量，不符返回 `GARAGE_CHANGED`。练习车、新手车、受保护车型、装备中、已上锁、小屋展示或远征中的车辆返回 `KART_PROTECTED`。最后一辆移除时清除对应收藏和改装，成功后重新读取背包及档案。 |
 | `POST /multiplayer/admin/invites` | 管理员创建邀请码 |
 | `GET /multiplayer/admin` | **新增**。管理后台单页应用（嵌入的 `adminui/index.html`，脚本与样式在 `/multiplayer/admin/assets/`，按内容哈希命名、长期缓存），登录后调用下面的 `/api/admin/*`（见 ADMIN.md） |
 | `GET /multiplayer/game-servers` | **新增**。`{"dataNode","servers":[{"nodeId","name","origin","players","rooms","capacity","full"}]}`，只含存活节点，按名称排序（全局大厅不在其中；浏览器用它测各节点的延迟） |
@@ -457,13 +476,14 @@ smoke 类脚本会在所连集群的 MySQL 中留下测试账号、档案、赛�
 | `POST /api/messenger/friends/respond` | `{"accountId","accept"}` → `{"friend"}`（同意）或 `{"ok":true}`（拒绝）；404 `REQUEST_NOT_FOUND`、409 `FRIEND_LIMIT`/`TARGET_FRIEND_LIMIT` |
 | `POST /api/messenger/friends/cancel`、`/friends/remove` | `{"accountId"}` → `{"ok":true}`：撤回我的请求（404 `REQUEST_NOT_FOUND`）、删除好友（双方，404 `FRIEND_NOT_FOUND`） |
 | `POST /api/messenger/friends/favorite` | `{"accountId","favorite"}` → `{"friend"}`；404 `FRIEND_NOT_FOUND` |
+| `POST /api/messenger/room-invite` | `{"accountId","roomId"}` → `{"ok":true}`，向允许接收邀请的在线好友推送 `room-invite`。邀请有效 60 秒，向同一好友再次邀请需间隔 10 秒。好友同意后用全局大厅 `join` 加入，附带 `invitedBy` 指向邀请人账号，加密房须输入密码。详见 [DESIGN.md §9.3–9.4](DESIGN.md)。 |
 | `POST /api/messenger/outbox/clear` | → `{"deleted"}`：隐藏已被同意或拒绝的请求卡片 |
 | `POST /api/messenger/blocks/add`、`/blocks/remove` | `{"accountId"}` → `{"block"}` / `{"ok":true}`；屏蔽同时删除好友关系与双方的请求。404 `PLAYER_NOT_FOUND`、400 `CANNOT_BLOCK_SELF`、409 `BLOCK_LIMIT`（100）、404 `BLOCK_NOT_FOUND` |
 | `PUT /api/messenger/settings` | `{"blockFriendRequests","blockGameInvites","invisible"}`（都必填，否则 400 `INVALID_REQUEST`）→ 同样的对象 |
 | `GET /api/messenger/messages?with=&before=&limit=` | 与某人的消息（旧 → 新，默认 30 条、最多 100）→ `{"messages","hasMore"}`；`with` 非法 400 `INVALID_ACCOUNT_ID` |
 | `POST /api/messenger/messages` | `{"to","text","clientId"}` → `{"message","duplicate"}`（`clientId` 为 UUID，重复提交返回原消息）；文本去掉首尾空白后 1–30 字。403 `NOT_FRIENDS`、400 `INVALID_MESSAGE`/`INVALID_REQUEST_ID`、429 `{"error":"CHAT_FLOOD","mutedUntil"}` |
 | `POST /api/messenger/read`、`/conversations/hide` | `{"with","upTo"}` / `{"with"}` → `{"ok":true}`：已读到某条消息；隐藏会话并清除我这一侧的记录（新消息会让它重新出现） |
-| `GET /api/messenger/ws` | WebSocket。第一帧（10 秒内）`{"type":"hello","token"}` → `{"type":"welcome","accountId","serverTime","state"}`；之后 `ping`→`pong`、`send`→`sent`（另推 `message`）、`read`。推送 `presence`、`message`、`sync`、`notice`。关闭码 1001 服务关闭、1008 刷屏或发送缓冲溢出、4001 会话结束（token 无效、退出登录、每 5 分钟复查）、4002 同一账号超过 4 个连接时最早的一个被替换。反向代理必须转发升级头（见“分布式部署”的 Nginx 示例） |
+| `GET /api/messenger/ws` | WebSocket。第一帧（10 秒内）`{"type":"hello","token"}` → `{"type":"welcome","accountId","serverTime","state"}`；之后 `ping`→`pong`、`send`→`sent`（另推 `message`）、`read`。推送 `presence`、`message`、`sync`、`notice` 和 `room-invite`。关闭码 1001 服务关闭、1008 刷屏或发送缓冲溢出、4001 会话结束（token 无效、退出登录、每 5 分钟复查）、4002 同一账号超过 4 个连接时最早的一个被替换。反向代理必须转发升级头（见“分布式部署”的 Nginx 示例） |
 
 私聊消息保存 30 天；未处理的好友请求 7 天后自动拒绝，被同意或拒绝的请求卡片 7 天后删除（都由每小时的清理完成）。
 
@@ -764,22 +784,32 @@ server {
         types {
             application/json                         json;
             application/vnd.android.package-archive  apk;
+            application/octet-stream                 ipa;
             application/zip                          zip;
         }
         default_type application/octet-stream;
         add_header Cache-Control "no-cache";
-        location ~ \.(apk|zip)$ {
+        location ~ \.(apk|ipa|zip)$ {
             add_header Cache-Control "no-cache";
             add_header Content-Disposition "attachment";
         }
     }
     location ^~ /kart-client/ {
-        root /srv/kartsim/files;       # /srv/kartsim/files/kart-client/tracks/… = kart-client/Content
+        root /srv/kartsim/files;       # /srv/kartsim/files/kart-client/latest 和 files/
+        gzip off;
         types {
             audio/ogg  ogg;
         }
         default_type application/octet-stream;
         add_header Cache-Control "no-cache";
+        location = /kart-client/latest {
+            etag off;
+            if_modified_since off;
+            add_header Cache-Control "no-store" always;
+        }
+        location /kart-client/files/ {
+            add_header Cache-Control "public, max-age=31536000, immutable";
+        }
     }
 
     # 资源清单是没有扩展名的 JSON。它和档案索引（__p3553/archive-index，约 6 MB）每次进入游戏都向服务器确认，
@@ -880,7 +910,7 @@ server {
 | `/play/` | 游戏，`dist/play/index.html` | `no-cache`；必须是这个文件，不能是官网首页：游戏向自己的地址查有没有新版本，地图工坊从这里打开试跑 |
 | `/editor.html`、`/assets/`、`/sw.js`、`/p3553/`、`/__p3553/`、`/ui/`、`/classic-hud/` | 和以前一样 | |
 | `/download/` | 原生客户端的安装包与 `latest.json` | 没有的文件回 404 |
-| `/kart-client/` | 原生客户端按需下载的资源包，即 `kart-client/Content/` 的内容（约 6 GB） | 没有的文件回 404 |
+| `/kart-client/` | [热更新发布工具](../kart-client/UPDATES.md)生成的 `latest` 和 `files/`，可保留旧版 `Content/` 中的分类目录 | 清单禁用缓存，文件允许断点下载，缺少文件回 404 |
 | `/multiplayer/`、`/api/` | 转给数据服务与游戏节点，和以前一样 | |
 
 - 如果配置里有 `try_files $uri /index.html` 这类回退，不要让它作用到 `/play/`、`/download/` 和 `/kart-client/`：缺文件时回一个 200 的网页，客户端会把它当成安装包信息或资源包来读。

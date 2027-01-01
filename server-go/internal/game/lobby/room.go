@@ -87,6 +87,10 @@ func (r *room) removeMember(playerID string) {
 	r.members = kept
 }
 
+func (r *room) gaming() bool {
+	return r.phase != "open" || r.away != nil
+}
+
 func (r *room) summary() obj {
 	value := obj{
 		{"roomId", r.id},
@@ -100,7 +104,7 @@ func (r *room) summary() obj {
 		{"resourceVersion", r.resourceVersion},
 		{"count", len(r.members)},
 		{"locked", r.password != ""},
-		{"gaming", r.phase != "open" || r.away != nil},
+		{"gaming", r.gaming()},
 	}
 	if r.trackID != "" {
 		value = append(value, field{"trackId", r.trackID})
@@ -194,7 +198,10 @@ type member struct {
 	team      int // 0 is Java null (individual mode)
 	equipment json.RawMessage
 	initial   *string
+	device    string // contract.DeviceMobile or ""
 	changing  bool
+	// Pending friend invitations die with this membership. Never part of a snapshot.
+	invites map[string]int64
 }
 
 func (m *member) snapshot() obj {
@@ -213,6 +220,9 @@ func (m *member) snapshot() obj {
 	}
 	if m.initial != nil {
 		value = append(value, field{"initial", *m.initial})
+	}
+	if m.device != "" {
+		value = append(value, field{"device", m.device})
 	}
 	if m.changing {
 		value = append(value, field{"changing", true})

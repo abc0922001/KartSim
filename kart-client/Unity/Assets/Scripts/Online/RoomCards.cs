@@ -13,7 +13,7 @@ namespace KartClient
 
         public static bool Crowd(RoomSnapshot room) => RoomGames.MostSeats(room.gameplay) > 8;
         public static bool Runner(RoomSnapshot room, RoomMember member) => member != null && member.playerId == (room.phase == "open" ? room.hostId : room.race?.rules?.runnerId ?? room.hostId);
-        static string Alias(int team) => (string)RoomGames.Data["duoColors"][team - 1]["alias"];
+        public static string Alias(int team) => (string)RoomGames.DuoColor(team)?["alias"];
         /// <summary>red, yellow, green, blue; null where the seat looks as in all rooms.</summary>
         public static string Color(RoomSnapshot room, RoomMember member) => member == null ? null : room.gameplay == "roadblock" ? Runner(room, member) ? "red" : "blue"
             : RoomGames.Duo(room.gameplay) && member.team is { } team ? Alias(team) : null;
@@ -30,8 +30,9 @@ namespace KartClient
         };
 
         /// <summary>Which teams of a duo room have a seat for this player.</summary>
-        public static bool[] Open(RoomSnapshot room) => Enumerable.Range(0, room.capacity / 2).Select(team => Enumerable.Range(2 * team, 2).Any(slot => !room.closedSlots.Contains(slot) && room.members.All(member => member.slot != slot))).ToArray();
-        public static string Name(int team) => names[team - 1];
+        public static bool[] Open(RoomSnapshot room) => Enumerable.Range(0, Math.Clamp(room.capacity / 2, 0, names.Length))
+            .Select(team => Enumerable.Range(2 * team, 2).Any(slot => !room.closedSlots.Contains(slot) && room.members.All(member => member.slot != slot))).ToArray();
+        public static string Name(int team) => team > 0 && team <= names.Length ? names[team - 1] : "—";
 
         /// <summary>The track's picture; 勇者组队竞速赛 has its own.</summary>
         public static void Track(Transform parent, Vector2 corner, Vector2 position, Vector2 size, string gameplay, TrackEntry track)
@@ -49,6 +50,42 @@ namespace KartClient
             foreach (var node in ArenaArt.Data.pages["room-road"])
                 if (node.name != null && (node.name == "blockerTag") != runner && node.picture != null)
                     WebUi.Draw(seat, RaceArt.Picture(node.picture), node.at[0], node.at[1], node.at[2], node.at[3]);
+        }
+    }
+
+    /// <summary>The web client's developer-badge.ts ribbon, independent of the host/ready strip.</summary>
+    sealed class DeveloperBadge : MaskableGraphic
+    {
+        public static void Show(RectTransform seat, float bottom, float width, float height, int px, float left = 0)
+        {
+            // Keep clear of the club emblem or team name on narrow phone seats.
+            width = Mathf.Min(width, seat.sizeDelta.x - left - 10);
+            float shift = Mathf.Max(0, left - (seat.sizeDelta.x - width) / 2);
+            var badge = UiKit.At("Developer", seat, UiKit.Bottom, new Vector2(shift, bottom), new Vector2(width, height));
+            badge.gameObject.AddComponent<DeveloperBadge>().raycastTarget = false;
+            UiKit.Label("开发者", badge, UiKit.Center, Vector2.zero, badge.sizeDelta, px, TextAnchor.MiddleCenter, WebUi.Hex(0xfff1c4));
+        }
+
+        protected override void OnPopulateMesh(VertexHelper mesh)
+        {
+            mesh.Clear();
+            var r = rectTransform.rect;
+            void Ribbon(float inset, Color top, Color bottom)
+            {
+                int start = mesh.currentVertCount;
+                float tip = Mathf.Min(8, r.height * 0.4f);
+                float x = r.width / 2 - inset, y = r.height - inset;
+                Color middle = Color.Lerp(top, bottom, 0.5f);
+                mesh.AddVert(new Vector2(-x, r.center.y), middle, Vector2.zero);
+                mesh.AddVert(new Vector2(-x + tip, y), top, Vector2.zero);
+                mesh.AddVert(new Vector2(x - tip, y), top, Vector2.zero);
+                mesh.AddVert(new Vector2(x, r.center.y), middle, Vector2.zero);
+                mesh.AddVert(new Vector2(x - tip, inset), bottom, Vector2.zero);
+                mesh.AddVert(new Vector2(-x + tip, inset), bottom, Vector2.zero);
+                for (int i = 1; i <= 4; i++) mesh.AddTriangle(start, start + i, start + i + 1);
+            }
+            Ribbon(0, WebUi.Hex(0xffe29a), WebUi.Hex(0xffe29a));
+            Ribbon(Mathf.Max(1, r.height / 18), WebUi.Hex(0x6842ad), WebUi.Hex(0x302052));
         }
     }
 
@@ -71,7 +108,7 @@ namespace KartClient
             Hears(seat, of, free, may);
             string look = member != null || !of.open ? "taken" : "empty";
             var ground = WebUi.Draw(seat, SeatGround(null, look, false), 0, 0, wide, high);
-            if (member != null) seats.Show(seat, UiKit.TopLeft, new Vector2(-2, 0), new Vector2(wide, high - 2), member.playerId);
+            if (member != null) seats.Show(seat, UiKit.TopLeft, new Vector2(-2, member.gm ? 6 : 0), new Vector2(wide, high - 2), member.playerId);
             WebUi.Draw(seat, "ui/room-cover", 0, 0, wide, high);
             RawImage shut = null;
             if (member == null && !of.open) shut = WebUi.Draw(seat, "ui/room-shut", 0, 0, wide, high);
@@ -79,6 +116,7 @@ namespace KartClient
             {
                 string tag = member.changing ? "changing" : member.playerId == Room.hostId ? own ? "host-me" : "host" : member.ready ? "ready" : null;
                 if (tag != null) WebUi.Draw(seat, "ui/room-tag-" + tag, 0, high - 18, wide, 18);
+                if (member.gm) DeveloperBadge.Show(seat, 18, Host && !own ? 48 : 68, 14, 10);
                 if (own) WebUi.Draw(seat, "ui/room-own", 0, 0, wide, high);
                 Spread(Line(seat, member.name, 0, 19, wide, 16, 0xffffff, TextAnchor.MiddleCenter)).Marked(member, 2, foot: 15);  // a long one runs over the seat before, as in the web client
                 Command("车手信息", "info", wide - 23, 25, 22, 22, free, () => LookAtSeat(member), seat);
@@ -118,7 +156,7 @@ namespace KartClient
             {
                 int team = i + 1;
                 bool may = open[i] && team != now;
-                string look = "room/pick-" + (string)RoomGames.Data["duoColors"][i]["alias"] + "-";
+                string look = "room/pick-" + RoomCards.Alias(team) + "-";
                 var button = WebUi.Press(stage, RoomCards.Name(team), left + i * 98, 393, 86, 92, () => { Done(); if (MayChangeTeam) Send("team", new JObject { ["team"] = team }); });
                 var picture = WebUi.Draw(button, RaceArt.Picture(look + (may ? "up" : "off")), 0, 0, 86, 92);
                 button.GetComponent<Button>().interactable = may;
@@ -151,11 +189,12 @@ namespace KartClient
                     continue;
                 }
                 UiKit.Framed(seat, own ? UiKit.Yellow : color, UnityEngine.Color.Lerp(color, UnityEngine.Color.white, 0.25f), UnityEngine.Color.Lerp(color, UiKit.NavyDeep, 0.6f), 6, own ? 4 : 2);
-                float picture = Mathf.Min(wide * 1.45f, high * 1.15f);
+                float picture = Mathf.Min(wide * 1.45f, member.gm ? high : high * 1.15f);
                 seats.Show(seat, UiKit.Bottom, new Vector2(0, 16 - picture * 0.36f), new Vector2(picture, picture * RoomKarts.Height / RoomKarts.Width), member.playerId);
                 UiKit.Label(member.name, seat, new Vector2(0.5f, 1), new Vector2(0, -1), new Vector2(wide - 6, 26), 19, TextAnchor.MiddleCenter, UnityEngine.Color.white).Fitted().Outlined(Ground, 1).Marked(member).supportRichText = false;
                 string sign = member.changing ? "更换中" : host ? "房主" : member.ready ? "准备" : null;
                 if (sign != null) UiKit.Label(sign, seat, UiKit.Bottom, new Vector2(0, 1), new Vector2(wide - 6, 26), 20, TextAnchor.MiddleCenter, host ? UiKit.Yellow : new Color(0.6f, 1, 0.5f), true).Outlined(Ground, 1.5f);
+                if (member.gm) DeveloperBadge.Show(seat, high - 47, 74, 20, 15);
                 UiKit.Clickable(seat.GetComponent<Slant>(), () => LookAtSeat(member));
             }
         }
@@ -176,7 +215,7 @@ namespace KartClient
                     Close();
                     if (MayChangeTeam) Send("team", new JObject { ["team"] = team });
                 });
-                if (RoomCards.Ink((string)RoomGames.Data["duoColors"][i]["alias"]) is { } ink) UiKit.Shape(UiKit.At("Colour", button.transform, UiKit.Bottom, new Vector2(0, 6), new Vector2(150, 10)), ink, ink, 4, 4);
+                if (RoomCards.Ink(RoomCards.Alias(team)) is { } ink) UiKit.Shape(UiKit.At("Colour", button.transform, UiKit.Bottom, new Vector2(0, 6), new Vector2(150, 10)), ink, ink, 4, 4);
             }
         }
     }

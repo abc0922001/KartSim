@@ -79,8 +79,20 @@ namespace KartClient
             await wait(0.3f);
             Must(Has("按键设定") && !Has("Language") && Count("Language") == 0, "the language beside the settings");
             await picture("settings-lobby.png");
+            await PressName("English", 0);
+            Must(GameLanguage.Index == 0, "a language choice was applied before confirmation");
             await Hit(Key.Escape);
-            Must(!Has("按键设定") && Has("Account"), "Escape leaves the settings open");
+            Must(GameLanguage.Index == 0 && !Has("按键设定") && Has("Account"), "Escape should cancel the settings");
+            await PressName("设置", 0);
+            await PressName("한국어", 0);
+            await PressName("变更设置", 0);
+            await PressName("确定", 0);
+            await Until(() => GameLanguage.Index == 2 && Sees("한국어") && Sees("언어"), "Korean in the lobby");
+            await PressName("设置", 0);
+            await picture("settings-ko.png");
+            await PressName("中文", 0);
+            await PressName("确定", 0);
+            Must(GameLanguage.Index == 0, "back to Chinese from the settings");
             await wait(0.1f);
             Must(Has("Language"), "no box for the language after the settings");
 
@@ -166,7 +178,7 @@ namespace KartClient
             PackStore.Look();
             var before = Content.Held();
             await PressName("资源下载", 0);
-            Must(Sees("随游戏安装：界面"), "no window for the resources");
+            Must(Sees("由游戏更新管理：界面"), "no window for the resources");
             await picture("fetch.png");
             await PressName("▤赛道", 0);
             await picture("fetch-tracks.png");
@@ -208,7 +220,7 @@ namespace KartClient
             await PressName("关闭", 0);
             await Until(() => Sees("资源下载"), "the old words in the top line");
             foreach (var pack in PackStore.Groups.SelectMany(group => group.packs))
-                if (!pack.bundled && !before.Contains(pack.hash)) System.IO.File.Delete(Content.PlaceOf(pack));
+                if (pack.hash != null && !before.Contains(pack.hash)) System.IO.File.Delete(Content.PlaceOf(pack));
             PackStore.Look();
         }
 

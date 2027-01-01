@@ -74,7 +74,7 @@ namespace KartClient
                 if (Face) cell.words.font = Face;
                 (cell.words.rectTransform.anchorMin, cell.words.rectTransform.anchorMax, cell.words.supportRichText) = (Vector2.zero, Vector2.one, false);
                 cell.words.fontStyle = FontStyle.Normal;  // the game's font is bold by itself
-                cell.words.material = letters ? letters : letters = new Material(Resources.Load<Shader>("KartLetters"));
+                cell.words.material = letters ? letters : letters = new Material(KartBase.Art.Load<Shader>("KartLetters"));
                 cell.rim = cell.words.gameObject.AddComponent<Rim>();
             }
             if (kind == Kind.Slices && !cell.slices) cell.slices = Slices.On(cell.rect);
@@ -225,17 +225,21 @@ namespace KartClient
         /// Words on one line, `size` pixels high, with a rim unless `rim` is NoRim; its 0.8 pixels look like a browser's stroke of 3, 0.55 like one of 2. They stand in the middle of the
         /// field's height; `align` -1 left, 0 middle, 1 right; `apart` is added after every letter. Too long ones get smaller, down to 10 pixels.
         /// </summary>
-        public void Write(string text, float x, float y, float width, float height, int size, int color, int rim = NoRim, int align = -1, float alpha = 1, float thick = 0.8f, bool shrink = true, float apart = 0, float narrow = 1)
+        public void Write(string text, float x, float y, float width, float height, int size, int color, int rim = NoRim, int align = -1, float alpha = 1, float thick = 0.8f, bool shrink = true, float apart = 0, float narrow = 1, bool literal = false)
         {
             if (string.IsNullOrEmpty(text) || alpha * Alpha <= 0) return;
-            if (shrink) while (size > 10 && Wide(text, size) > width) size--;
+            if (shrink)
+            {
+                string display = literal ? text : GameLanguage.Translate(text);
+                while (size > 10 && Wide(display, size) > width) size--;
+            }
             // Letters have whole sizes; what is left is drawn out.
             int wanted = size;
             size = Mathf.Max(1, Mathf.RoundToInt(size * Zoom));
             float rest = wanted * Zoom / size;
             var cell = Next(x + width * (1 - 1 / rest) / 2, y + height * (1 - 1 / rest) / 2, width / rest, height / rest, Kind.Words);
             var words = cell.words;
-            if (words.text != text) words.text = text;
+            words.Literal(literal).text = text;
             if (words.fontSize != size) words.fontSize = size;
             var anchor = align < 0 ? TextAnchor.MiddleLeft : align == 0 ? TextAnchor.MiddleCenter : TextAnchor.MiddleRight;
             if (words.alignment != anchor) words.alignment = anchor;
@@ -372,7 +376,7 @@ namespace KartClient
 
         static Material Like(BlendMode to, CompareFunction test, bool deep, ColorWriteMask seen = ColorWriteMask.All)
         {
-            var kind = new Material(Resources.Load<Shader>("KartCover"));
+            var kind = new Material(KartBase.Art.Load<Shader>("KartCover"));
             kind.SetFloat("_To", (float)to);
             kind.SetFloat("_Test", (float)test);
             kind.SetFloat("_Deep", deep ? 1 : 0);

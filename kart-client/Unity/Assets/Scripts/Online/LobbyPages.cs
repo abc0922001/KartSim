@@ -36,7 +36,7 @@ namespace KartClient
         private protected readonly Dictionary<string, (long sequence, string text, float until)> bubbles = new();
         RoomTranslations translations;
         private protected bool working;
-        bool showsRoom, changing, readied, opening;
+        bool showsRoom, changing, readied, opening, roomViewFailed;
         int asked, ticked, counted;
         string wornThere, trackThere, votedOn;
         float startAfter, nextList;
@@ -47,8 +47,21 @@ namespace KartClient
         /// <summary>The room takes commands: nothing is under way, nobody is looked at and no race runs.</summary>
         private protected bool Free => !working && looked == null && lobby.Connected && Room is { phase: "open" };
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        static void RegisterRooms() => KartClient.Parts.BackToRoom = text => lobbyPages?.FromRace(text);
+        internal static void RegisterRooms()
+        {
+            KartClient.Parts.BackToRoom = text => lobbyPages?.FromRace(text);
+            GameLanguage.Changed -= LanguageChanged;
+            GameLanguage.Changed += LanguageChanged;
+        }
+
+        static void LanguageChanged()
+        {
+            var pages = lobbyPages;
+            if (pages?.Room == null) return;
+            pages.translations?.Clear();
+            pages.Translate();
+            pages.Fresh();
+        }
 
         // ---- in and out
 
@@ -78,6 +91,7 @@ namespace KartClient
         private protected void ShowRooms()
         {
             (showsRoom, trackThere, dialog, live, looked) = (Room != null, null, null, null, null);
+            roomViewFailed = false;
             ForgetQueue();
             KnowRiders();
             if (showsRoom) { FrameRoom(); Music.Room(); } else { FrameList(); Music.Lobby(); }
@@ -94,6 +108,7 @@ namespace KartClient
             if (opening) return;
             opening = true;
             string trouble = null;
+            bool update = false;
             try
             {
                 await RoomModes.Load();
@@ -103,13 +118,15 @@ namespace KartClient
                 await lobby.Open(server.Address, server.Token, server.Me.account.nickname, worn);
             }
             catch (ServerException refused) { trouble = refused.Message; }
-            catch (LobbyException refused) { trouble = Lobby.Tell(refused); }
+            catch (LobbyException refused) { update = refused.Message == "CLIENT_UPDATE_REQUIRED"; trouble = Lobby.Tell(refused); }
+            catch (System.IO.IOException error) { trouble = error.Message; }
             finally { opening = false; }
             if (!multi) { lobby.Close(); return; }  // left meanwhile
             if (trouble == null) { LoadList(); return; }
             multi = false;
             home();
-            Tell(trouble);
+            if (update) AskFirst("更新游戏", "联机需要更新。现在退出游戏以便重新打开吗？", KartBase.Updates.Restart);
+            else Tell(trouble);
         }
 
         /// <summary>Back from the garage, the items or the tracks: the room hears what is worn now, and that nothing is being changed any more.</summary>
@@ -133,6 +150,8 @@ namespace KartClient
             if (TierBlocked) { CancelTier(); return; }
             if (Room == null)
             {
+                // A late back/leave tap can arrive after the server has already returned us to the list.
+                if (then == null) return;
                 multi = false;
                 lobby?.Close();
                 then();
@@ -145,7 +164,7 @@ namespace KartClient
             {
                 // The room has gone on behind the question.
                 if (Room?.roomId != room || !MayLeave || Room.race is { } now && now.raceId != race) return;
-                Do(lobby.Leave, () => { if (then != null) { multi = false; lobby.Close(); then(); } });
+                Do(lobby.Leave, () => { if (then != null) { multi = false; lobby.Close(); then(); } }, "leave");
             });
         }
 
@@ -233,22 +252,42 @@ namespace KartClient
             Translate();
             if (!lobbyPage || page != lobbyPage) return;
             Fresh();
-            if (showsRoom && Room?.members.FirstOrDefault(member => member.playerId == line.playerId) is { } speaker)
-                Content.Speak(speaker.equipment.itemIds.GetValueOrDefault(1), motion, server.Address);
+            if (showsRoom && seats) seats.Speak(line.playerId, motion);
         }
 
         /// <summary>Draws what can change anew, and does what the room's new state asks for.</summary>
         private protected void Fresh()
         {
             if (!lobbyPage || page != lobbyPage) return;
+            if (showsRoom && Room == null) { RoomChanged(); return; }
             var old = live;
             live = UiKit.Stretch("Live", page);
             live.SetSiblingIndex(old ? old.GetSiblingIndex() : live.GetSiblingIndex());
             if (old) UnityEngine.Object.Destroy(old.gameObject);
             if (!showsRoom) { DrawList(); return; }
-            if (Room == null) return;
             if (looked != null && !Stays) CallOff();
-            DrawRoom();
+            try
+            {
+                DrawRoom();
+                roomViewFailed = false;
+            }
+            catch (Exception error)
+            {
+                // A bad seat or picture must not break the socket's message pump or strand a player in an empty room.
+                if (!roomViewFailed) Debug.LogWarning($"Room display failed ({Room.gameplay}, {Room.phase}): {error}");
+                roomViewFailed = true;
+                CallOff();
+                int index = live.GetSiblingIndex();
+                live.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(live.gameObject);
+                live = UiKit.Stretch("RoomRecovery", page);
+                live.SetSiblingIndex(index);
+                UiKit.Label("房间显示异常，请重试或退出房间。", live, UiKit.Center, new Vector2(0, 55), new Vector2(940, 76),
+                    34, TextAnchor.MiddleCenter, Color.white).Fitted();
+                UiKit.Push(live, "重试", UiKit.Center, new Vector2(-144, -55), new Vector2(260, 80), UiKit.Look.Main, 32, Fresh);
+                UiKit.Push(live, "退出房间", UiKit.Center, new Vector2(144, -55), new Vector2(260, 80), UiKit.Look.Second, 32, () => LeaveRooms(null));
+                return;
+            }
             if (Room.phase != "open")
             {
                 votedOn = null;
@@ -293,6 +332,7 @@ namespace KartClient
                 TickList();
                 return;
             }
+            if (roomViewFailed || Room == null) return;
             bool gone = false;
             foreach (string player in bubbles.Keys.Where(player => bubbles[player].until <= Time.unscaledTime).ToArray()) gone |= bubbles.Remove(player);
             // The buttons change when the count may no longer be stopped, and when the host may start again.
@@ -312,10 +352,14 @@ namespace KartClient
         private protected async void Do(Func<Awaitable> work, Action done = null, string command = null)
         {
             if (working || lobby is not { Connected: true }) return;
-            working = true;
-            Fresh();
             LobbyException refused = null;
-            try { await work(); }
+            working = true;
+            try
+            {
+                // Leaving must work even when the current snapshot cannot be displayed.
+                if (command != "leave") Fresh();
+                await work();
+            }
             catch (LobbyException error) { refused = error; }
             finally { working = false; }
             Fresh();
@@ -394,11 +438,16 @@ namespace KartClient
             Fresh();
         }
 
-        private protected void Join(RoomLine room)
+        private protected void Join(RoomLine room, RoomInvite invite = null)
         {
             if (!RoomModes.Playable(room.gameplay)) { NotYet(RoomModes.All.FirstOrDefault(one => one.gameplay == room.gameplay)?.title ?? room.gameplay); return; }
-            if (room.locked) AskPassword(password => Do(async () => await lobby.Join(room.roomId, password)));
-            else Do(async () => await lobby.Join(room.roomId, ""));
+            void Enter(string password)
+            {
+                if (invite != null && talks?.Current(invite) != true) { Tell(Lobby.Tell("INVITE_EXPIRED")); return; }
+                Do(async () => await lobby.Join(room.roomId, password, invite?.from));
+            }
+            if (room.locked) AskPassword(Enter);
+            else Enter("");
         }
 
         private protected void QuickStart()

@@ -43,10 +43,35 @@ namespace KartClient.Editor
             Plugin("Assets/Plugins/Android/arm64-v8a/libkartclient.so", BuildTarget.Android, "ARM64", false);
             Plugin("Assets/Plugins/Windows/x86_64/kartclient.dll", BuildTarget.StandaloneWindows64, "x86_64", false);
 
+            SetIcons(EditorUserBuildSettings.activeBuildTarget);
             SetUpRendering();
             SetUpScene();
             AssetDatabase.SaveAssets();
             Debug.Log("Kart: project is set up");
+        }
+
+        // Build copies start from the checked-in settings, even when SetUp was never run.
+        static void SetIcons(BuildTarget target)
+        {
+            var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/KartSim.png");
+            if (!icon) throw new BuildFailedException("Missing Assets/KartSim.png");
+            PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Application);
+            if (target != BuildTarget.Android && target != BuildTarget.iOS) return;
+
+            var platform = target == BuildTarget.Android ? NamedBuildTarget.Android : NamedBuildTarget.iOS;
+            foreach (var kind in PlayerSettings.GetSupportedIconKinds(platform))
+            {
+                var slots = PlayerSettings.GetPlatformIcons(platform, kind);
+                foreach (var slot in slots)
+                {
+                    // Android masks the outer part of each adaptive layer.
+                    var image = target == BuildTarget.Android && slot.minLayerCount > 1
+                        ? AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/KartSimAdaptive.png") : icon;
+                    if (!image) throw new BuildFailedException("Missing KartSim adaptive icon");
+                    for (int layer = 0; layer < slot.minLayerCount; layer++) slot.SetTexture(image, layer);
+                }
+                PlayerSettings.SetPlatformIcons(platform, kind, slots);
+            }
         }
 
         static void Plugin(string path, BuildTarget target, string cpu, bool editor)
@@ -85,16 +110,14 @@ namespace KartClient.Editor
             QualitySettings.SetQualityLevel(level, false);
         }
 
-        static void SetUpScene()
+        public static void SetUpScene()
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var camera = new GameObject("Camera", typeof(Camera), typeof(AudioListener)).GetComponent<Camera>();
             camera.tag = "MainCamera";
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.allowHDR = false;
-            var game = new GameObject("Game").AddComponent<RaceGame>();
-            game.SetCamera(camera);
-            EditorUtility.SetDirty(game);
+            new GameObject("Update", typeof(RectTransform), typeof(KartBase.Bootstrap));
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
         }
@@ -106,6 +129,23 @@ namespace KartClient.Editor
         [UnityEditor.Callbacks.PostProcessBuild]
         static void ExplainLocalNetwork(BuildTarget target, string project)
         {
+            if (target != BuildTarget.iOS) return;
+            if (Development)
+            {
+                // Unity does not forward simctl/Xcode arguments to managed code on iOS.
+                string controller = Path.Combine(project, "Classes/UnityAppController.mm");
+                const string scene = "    UnityLoadFirstScene();";
+                string source = File.ReadAllText(controller);
+                if (!source.Contains(scene)) throw new BuildFailedException("Missing iOS startup hook");
+                if (!source.Contains("kartArgs"))
+                    File.WriteAllText(controller, "#include <vector>\n" +
+                        "extern \"C\" void il2cpp_set_commandline_arguments(int, const char* const*, const char*);\n" +
+                        source.Replace(scene, @"    auto args = [[NSProcessInfo processInfo] arguments];
+    std::vector<const char*> kartArgs;
+    for (NSString* arg in args) kartArgs.push_back(arg.UTF8String);
+    il2cpp_set_commandline_arguments((int)kartArgs.size(), kartArgs.data(), nullptr);
+" + scene));
+            }
             if (!AtHome) return;
             string file = Path.Combine(project, "Info.plist");
             var list = new UnityEditor.iOS.Xcode.PlistDocument();
@@ -116,24 +156,43 @@ namespace KartClient.Editor
 #endif
 
         [MenuItem("Kart/Build/Android")] public static void BuildAndroid() => Build(BuildTarget.Android, "Android/KartClient.apk");
-        [MenuItem("Kart/Build/iOS (Xcode project)")] public static void BuildIos() => Build(BuildTarget.iOS, "iOS");
+        [MenuItem("Kart/Build/iOS (Xcode project)")]
+        public static void BuildIos()
+        {
+#if UNITY_IOS
+            bool simulator = Array.IndexOf(Environment.GetCommandLineArgs(), "-kart-simulator") >= 0;
+            PlayerSettings.iOS.sdkVersion = simulator ? iOSSdkVersion.SimulatorSDK : iOSSdkVersion.DeviceSDK;
+            if (simulator) PlayerSettings.iOS.simulatorSdkArchitecture = AppleMobileArchitectureSimulator.ARM64;
+#endif
+            Build(BuildTarget.iOS, "iOS");
+        }
 
         static bool Development => Array.IndexOf(Environment.GetCommandLineArgs(), "-development") >= 0;
         /// <summary>The server is one at home, without https.</summary>
-        static bool PlainServer => Server.Home.StartsWith("http:");
+        static bool PlainServer => KartBase.Home.Address.StartsWith("http:");
         /// <summary>The systems refuse plain http and the home network unless a build asks for them.</summary>
         internal static bool AtHome => PlainServer || Development;
 
         static void Build(BuildTarget target, string output)
         {
-            if (!File.Exists("Assets/StreamingAssets/Game/catalog.json"))
-                throw new BuildFailedException("No game resources yet: run tools/export.py first.");
+            SetIcons(target);
+            HotBuild.Base(target, Development);
+#if UNITY_ANDROID
+            if (target == BuildTarget.Android)
+            {
+                // HybridCLR exports a Gradle project while generating its AOT metadata.
+                EditorUserBuildSettings.exportAsGoogleAndroidProject = false;
+                EditorUserBuildSettings.buildAppBundle = false;
+            }
+#endif
             string path = Path.GetFullPath(Path.Combine("..", "Builds", output));
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             PlayerSettings.insecureHttpOption = PlainServer ? InsecureHttpOption.AlwaysAllowed : InsecureHttpOption.DevelopmentOnly;
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = new[] { ScenePath }, target = target, locationPathName = path,
                 options = Development ? BuildOptions.Development : BuildOptions.None });
             if (report.summary.result != BuildResult.Succeeded) throw new BuildFailedException($"{target}: {report.summary.result}");
+            if (target == BuildTarget.Android && !File.Exists(path))
+                throw new BuildFailedException($"Expected an APK file at {path}");
             Debug.Log($"Kart: built {path}");
         }
     }

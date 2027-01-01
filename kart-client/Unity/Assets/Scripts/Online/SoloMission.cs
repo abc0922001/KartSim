@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using Cell = KartBase.Cell;
+using Native = KartBase.Native;
 using System.Linq;
 using System.Runtime.InteropServices;
 using UnityEngine;
@@ -20,20 +23,26 @@ namespace KartClient
         [StructLayout(LayoutKind.Sequential)]
         struct Options { public int items, slotCapacity; public float itemBoosterFactor; public int itemBoosterBonusMs, laps, failsOffCourse; }
 
-        const string Library = KartPhysics.Library;
-        [DllImport(Library)] static extern int kc_struct_size(int index);
-        [DllImport(Library)] static extern void kc_mission(IntPtr race, in Options mission);
-        [DllImport(Library, EntryPoint = "kc_mission")] static extern void kc_no_mission(IntPtr race, IntPtr none);
-        [DllImport(Library)] static extern void kc_mission_begin(IntPtr race, uint keys);
-        [DllImport(Library)] static extern void kc_mission_run(IntPtr race);
-        [DllImport(Library)] static extern void kc_mission_end(IntPtr race);
-        [DllImport(Library)] static extern int kc_mission_finish(IntPtr race, int failed);
-        [DllImport(Library)] static extern int kc_mission_result(IntPtr race);
-        [DllImport(Library)] static extern int kc_mission_reset(IntPtr race);
-        [DllImport(Library)] static extern int kc_mission_entered(IntPtr race, [Out] EnteredSection[] entered, int capacity);
-        [DllImport(Library)] static extern void kc_mission_checkpoint(IntPtr race, int entered);
-        [DllImport(Library)] static extern IntPtr kc_section_surface(IntPtr race, int section);
-        [DllImport(Library)] static extern int kc_first_section(IntPtr race);
+        static int kc_struct_size(int index) => unchecked((int)Native.Call("kc_struct_size", index));
+        static unsafe void kc_mission(IntPtr race, in Options mission)
+        {
+            fixed (Options* pMission = &mission)
+                Native.Call("kc_mission", race, Cell.In(pMission, sizeof(Options)));
+        }
+        static void kc_no_mission(IntPtr race, IntPtr none) => Native.Call("kc_mission", race, none);
+        static void kc_mission_run(IntPtr race) => Native.Call("kc_mission_run", race);
+        static void kc_mission_end(IntPtr race) => Native.Call("kc_mission_end", race);
+        static int kc_mission_finish(IntPtr race, int failed) => unchecked((int)Native.Call("kc_mission_finish", race, failed));
+        static int kc_mission_result(IntPtr race) => unchecked((int)Native.Call("kc_mission_result", race));
+        static int kc_mission_reset(IntPtr race) => unchecked((int)Native.Call("kc_mission_reset", race));
+        static unsafe int kc_mission_entered(IntPtr race, EnteredSection[] entered, int capacity)
+        {
+            fixed (EnteredSection* pEntered = entered)
+                return unchecked((int)Native.Call("kc_mission_entered", race, Cell.Out(pEntered, checked(entered.Length * sizeof(EnteredSection))), capacity));
+        }
+        static void kc_mission_checkpoint(IntPtr race, int entered) => Native.Call("kc_mission_checkpoint", race, entered);
+        static string kc_section_surface(IntPtr race, int section) => Native.Text("kc_section_surface", race, section, count: 2);
+        static int kc_first_section(IntPtr race) => unchecked((int)Native.Call("kc_first_section", race));
 
         /// <summary>Who drives what in it; null: as the player is dressed.</summary>
         public Outfit? outfit;
@@ -113,7 +122,14 @@ namespace KartClient
         /// <summary>The key Z, seen by the frame that comes before the next tick.</summary>
         public void Change() => change = true;
 
-        public void Step(KartKeys keys)
+        void ItemKeys(KartKeys keys)
+        {
+            if ((keys & KartKeys.Boost) != (held & KartKeys.Boost)) items.Race.Use((keys & KartKeys.Boost) != 0);
+            if ((keys & ~held & KartKeys.Swap) != 0) items.Race.Swap();
+            held = keys;
+        }
+
+        public void Step(KartKeys keys, List<KartKeys> changes = null)
         {
             RaceMs += physics.TickSeconds * 1000;
             var state = physics.State;
@@ -122,14 +138,14 @@ namespace KartClient
                 items.At(RaceMs, state, Suspended);
                 if (state.done == 0)
                 {
-                    if ((keys & KartKeys.Boost) != (held & KartKeys.Boost)) items.Race.Use((keys & KartKeys.Boost) != 0);
-                    if ((keys & ~held & KartKeys.Swap) != 0) items.Race.Swap();
+                    if (changes != null) foreach (var sample in changes) ItemKeys(sample);
+                    ItemKeys(keys);
                     if (change) items.Race.Change();
                 }
                 change = false;
             }
             held = keys;
-            kc_mission_begin(physics.Handle, (uint)keys);
+            physics.BeginMission(keys, changes);
             if (state.done == 0) BeforeRun(state);
             items?.Update(state.done == 0);
             kc_mission_run(physics.Handle);
@@ -149,7 +165,7 @@ namespace KartClient
         /// <summary>Resets lead from now on to where this one of the sections was entered, or to the first section (-1).</summary>
         protected void Checkpoint(int which) => kc_mission_checkpoint(physics.Handle, which);
         /// <summary>null: there is no such section.</summary>
-        protected string Surface(int section) => Marshal.PtrToStringUTF8(kc_section_surface(physics.Handle, section));
+        protected string Surface(int section) => kc_section_surface(physics.Handle, section);
         protected int FirstSection => kc_first_section(physics.Handle);
 
         /// <summary>After the keys and before the kart moves.</summary>

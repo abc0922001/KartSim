@@ -60,6 +60,8 @@ type Profile struct {
 	// Equipment is the equipment checked at hello (or the last one the
 	// player brought to a room), compacted JSON; nil when none was given.
 	Equipment json.RawMessage
+	// Device is contract.DeviceMobile for a player on the phone client.
+	Device string
 	// InRoom: the connection is in a room, so it cannot enter the city.
 	InRoom bool
 	// Kicked: the anti-cheat kicked the session; its connection is closing.
@@ -71,11 +73,11 @@ type Profile struct {
 func (l *Lobby) Profile(c *Client) (Profile, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if c.playerID == "" {
+	if c.playerID == "" || l.clients[c.playerID] != c {
 		return Profile{}, false
 	}
 	return Profile{PlayerID: c.playerID, Name: c.name, AccountID: c.accountID,
-		Equipment: append(json.RawMessage(nil), c.equipment...), InRoom: c.roomID != "", Kicked: c.kicked}, true
+		Equipment: append(json.RawMessage(nil), c.equipment...), Device: c.device, InRoom: c.roomID != "", Kicked: c.kicked}, true
 }
 
 // CityEquipment is the lobby's half of city-equipment (CITY.md 2): a city

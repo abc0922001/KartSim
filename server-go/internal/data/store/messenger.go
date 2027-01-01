@@ -170,11 +170,18 @@ const contactJoin = "LEFT JOIN account_progress p ON p.account_id = a.id"
 // lockMessengers takes the messenger_settings row locks of the accounts,
 // creating default rows, in ascending id order. Every friendship, request
 // and block change of an account holds its lock, so they are serialized per
-// account. A missing account fails with a foreign key error (missingParent).
+// account. Keep the identity active while the pair is locked.
 func lockMessengers(ctx context.Context, tx *sql.Tx, now int64, ids ...string) error {
 	sorted := slices.Clone(ids)
 	slices.Sort(sorted)
 	for _, id := range slices.Compact(sorted) {
+		ok, err := exists(ctx, tx, "SELECT 1 FROM accounts WHERE id=? AND password_hash<>? FOR SHARE", id, deletedPassword)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errPlayerNotFound
+		}
 		if _, err := upsertRow(ctx, tx, `INSERT INTO messenger_settings(account_id, updated_at) VALUES(?, ?)
 			ON DUPLICATE KEY UPDATE account_id = account_id`, id, now); err != nil {
 			return err
@@ -185,7 +192,7 @@ func lockMessengers(ctx context.Context, tx *sql.Tx, now int64, ids ...string) e
 
 func contactWhere(ctx context.Context, q queryer, where string, arg any) (Contact, bool, error) {
 	var contact Contact
-	err := q.QueryRowContext(ctx, "SELECT "+contactColumns+" FROM accounts a "+contactJoin+" WHERE "+where, arg).
+	err := q.QueryRowContext(ctx, "SELECT "+contactColumns+" FROM accounts a "+contactJoin+" WHERE a.password_hash<>? AND "+where, deletedPassword, arg).
 		Scan(&contact.AccountID, &contact.Nickname, &contact.Exp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Contact{}, false, nil
@@ -587,6 +594,21 @@ func (s *Store) SaveMessengerSettings(ctx context.Context, me string, settings M
 		return errAccountNotFound
 	}
 	return err
+}
+
+// RoomInviteSettings only exposes a friend's settings. Blocking in either
+// direction removes both friendship rows in the transaction that adds the block.
+func (s *Store) RoomInviteSettings(ctx context.Context, me, target string) (MessengerSettings, error) {
+	var settings MessengerSettings
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(m.block_friend_requests, 0),
+		COALESCE(m.block_game_invites, 0), COALESCE(m.invisible, 0)
+		FROM friendships f LEFT JOIN messenger_settings m ON m.account_id = f.friend_id
+		WHERE f.account_id = ? AND f.friend_id = ?`, me, target).
+		Scan(&settings.BlockFriendRequests, &settings.BlockGameInvites, &settings.Invisible)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MessengerSettings{}, errNotFriends
+	}
+	return settings, err
 }
 
 // FriendRoster returns an account's own invisible setting and its friends

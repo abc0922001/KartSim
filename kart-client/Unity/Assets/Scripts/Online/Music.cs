@@ -32,6 +32,7 @@ namespace KartClient
             catch (Exception missing) when (missing is IOException or JsonException) { Debug.LogWarning($"no music: {missing.Message}"); }
         }
 
+        internal static bool PageSong(SongEntry song) => music?.pages.ContainsValue(song.id) == true;
         internal static IEnumerable<PackEntry> Songs => songs?.Values ?? Enumerable.Empty<PackEntry>();
         /// <summary>Those that can be chosen as 主界面音乐, by their names in that list.</summary>
         internal static IEnumerable<string> SongChoices => music?.choices.Keys ?? Enumerable.Empty<string>();
@@ -69,8 +70,8 @@ namespace KartClient
         /// </summary>
         internal static async Awaitable<AudioClip> Open(SongEntry song, string server, bool packed = true)
         {
-            await Bring("music", song, server);
-            string place = song.bundled ? $"{GamePack.Folder}music/{song.id}.ogg" : Cached(song);
+            await Bring("music", song);
+            string place = Cached(song);
             using var request = UnityWebRequestMultimedia.GetAudioClip(place.Contains("://") ? place : new Uri(place).AbsoluteUri, AudioType.OGGVORBIS);
             ((DownloadHandlerAudioClip)request.downloadHandler).streamAudio = packed;
             await request.SendWebRequest();
@@ -115,12 +116,28 @@ namespace KartClient
             foreach (string page in new[] { "ready", "garage", "win", "lose" }) One.Fetch(Content.SongOf(page));
         }
 
-        public static void Ready() => One.Ask(Content.SongOf("ready"));
+        const string PhoneMusicKey = "phoneLobbySong";
+        internal static string PhoneChoice
+        {
+            get
+            {
+                string title = PlayerPrefs.GetString(PhoneMusicKey, "");
+                return title != "" && Content.SongChoices.Contains(title) ? title : "";
+            }
+            set
+            {
+                if (value == "") PlayerPrefs.DeleteKey(PhoneMusicKey);
+                else PlayerPrefs.SetString(PhoneMusicKey, value);
+                PlayerPrefs.Save();
+            }
+        }
+        internal static void PreviewPhone(string choice) => One.Ask(Content.SongOf("ready", choice));
+        public static void Ready() => One.Ask(Content.SongOf("ready", WebUi.Wanted ? "" : PhoneChoice));
         public static void Garage() => One.Ask(Content.SongOf("garage"));
         public static void Lobby()
         {
             foreach (string page in new[] { "room", "finish", "podium" }) One.Fetch(Content.SongOf(page));
-            One.Ask(Content.SongOf("lobby", WebUi.Wanted ? GameOptions.Current.music : ""));
+            One.Ask(Content.SongOf("lobby", WebUi.Wanted ? GameOptions.Current.music : PhoneChoice));
         }
         public static void Room() => One.Ask(Content.SongOf("room"));
         /// <summary>A player's room sings; with null it is left, and what plays on the home page comes back (myroom/my-room-music.ts).</summary>
@@ -212,8 +229,8 @@ namespace KartClient
             source.Play();
             Told?.Invoke("start", song.id, loop ? 1 : 0);
             if (fade) (step, stepAt) = (0, Time.unscaledTime + Step);
-            if (song.bundled) Fetch(song);
-            foreach (var old in clips.Where(pair => pair.Value && !pair.Key.bundled && pair.Key != next).ToArray()) { Destroy(old.Value); clips.Remove(old.Key); }
+            if (Content.PageSong(song)) Fetch(song);
+            foreach (var old in clips.Where(pair => pair.Value && !Content.PageSong(pair.Key) && pair.Key != next).ToArray()) { Destroy(old.Value); clips.Remove(old.Key); }
         }
 
         void Stop(ref Playing playing)

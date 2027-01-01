@@ -93,6 +93,7 @@ type Options struct {
 
 // API serves the public and internal handlers.
 type API struct {
+	aiBoards      aiBoardCache
 	translator    *translation.Client
 	translationMu sync.Mutex
 	store         *store.Store
@@ -329,6 +330,8 @@ func (a *API) PublicHandler() http.Handler {
 	route("GET /api/player-stats", a.playerStats)
 
 	route("GET /api/account", a.accountSummary)
+	route("POST /api/account/delete", a.deleteAccount)
+	route("POST /api/inventory/delete-kart", a.deleteKart)
 	route("POST /api/account/starter", a.claimStarter)
 	route("GET /api/account/profile", a.getAccountProfile)
 	route("PUT /api/account/profile", a.putAccountProfile)
@@ -416,6 +419,7 @@ func (a *API) PublicHandler() http.Handler {
 	route("POST /api/myroom/couple", a.coupleAction)
 	route("GET /api/messenger/state", a.messengerState)
 	route("POST /api/messenger/friends/request", a.friendRequest)
+	route("POST /api/messenger/room-invite", a.roomInvite)
 	route("POST /api/messenger/friends/respond", a.friendRespond)
 	route("POST /api/messenger/friends/cancel", a.friendCancel)
 	route("POST /api/messenger/friends/remove", a.friendRemove)

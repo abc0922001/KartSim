@@ -42,10 +42,18 @@ const (
 // ("city:<line>").
 const CityRoomPrefix = "city:"
 
+// Device types for the admin console's online list.
+const (
+	DeviceMobile  = "mobile"
+	DeviceDesktop = "desktop"
+)
+
 // OnlinePlayer is one hello'd WebSocket session on a game node.
 type OnlinePlayer struct {
 	PlayerID string `json:"playerId"`
 	Name     string `json:"name"`
+	// Device is a display hint for this connection, absent on older nodes.
+	Device string `json:"device,omitempty"`
 	// Room is the name of the room the player is in, or CityRoomPrefix and
 	// the line in the 卡丁城; absent in the lobby and from older nodes. The
 	// admin console shows it and the global lobby counts the city players
@@ -168,10 +176,11 @@ type NodeRegistration struct {
 // nickname and account claims look like a node's. No game node may use it.
 const LobbyNodeID = "lobby"
 
-// Paths of the room handoff between the global lobby and a game node.
+// Paths for players and rooms handed from the global lobby to a game node.
 const (
-	PathRoomClaim  = "/internal/v1/rooms/claim"
-	PathRoomReturn = "/internal/v1/rooms/return"
+	PathLobbyPlayerCheck = "/internal/v1/lobby/player-check"
+	PathRoomClaim        = "/internal/v1/rooms/claim"
+	PathRoomReturn       = "/internal/v1/rooms/return"
 )
 
 // RoomState is a waiting room as it moves between the global lobby and a
@@ -211,6 +220,7 @@ type RoomMember struct {
 	Team      int             `json:"team,omitempty"`
 	Equipment json.RawMessage `json:"equipment,omitempty"`
 	Initial   *string         `json:"initial,omitempty"`
+	Device    string          `json:"device,omitempty"` // DeviceMobile or ""
 	Changing  bool            `json:"changing,omitempty"`
 }
 
@@ -242,6 +252,15 @@ type RoomReturnRequest struct {
 // NodeLeaveRequest removes a node and its presence claims on shutdown.
 type NodeLeaveRequest struct {
 	NodeID string `json:"nodeId"`
+}
+
+// LobbyPlayerCheckRequest checks that the global lobby still holds the
+// account for this player before a race or city connection replaces an
+// older one. It never reserves or refreshes presence.
+type LobbyPlayerCheckRequest struct {
+	NodeID    string `json:"nodeId"`
+	PlayerID  string `json:"playerId"`
+	AccountID string `json:"accountId"`
 }
 
 // PresenceClaimRequest reserves a live nickname cluster-wide at hello.

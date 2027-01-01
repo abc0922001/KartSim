@@ -26,6 +26,7 @@ namespace KartClient
         RectTransform screen;
         GameObject background;
         RectTransform progress;
+        DriftLoading loading;
         Text step, reward;
         string rewardText;
         Action goBack;
@@ -36,6 +37,7 @@ namespace KartClient
         public Action StartRace, Resume, Restart, Home;
         /// <summary>The race that ended was for something that counts once.</summary>
         public bool Once;
+        internal bool EditingTouch { get; private set; }
         /// <summary>The page whose task the race was, and whether it was met; null after any other race.</summary>
         public (string title, bool met)? Mission;
         /// <summary>Races on this track, once it is there; shows what is worn now on the kart in the view.</summary>
@@ -93,19 +95,25 @@ namespace KartClient
 
         public virtual void Hide()
         {
+            EditingTouch = false;
             root.SetActive(false);
+            if (loading) UnityEngine.Object.Destroy(loading.gameObject);
+            loading = null;
+            progress = null;
             rewardText = null;
         }
 
         /// <summary>Clears the last screen. Without a title there is no bar, without `backTo` no arrow.</summary>
-        internal RectTransform Begin(string title, Action backTo, Behind behind)
+        internal RectTransform Begin(string title, Action backTo, Behind behind, bool literal = false)
         {
+            EditingTouch = false;
             AtHome = false;
             KartShown = true;
             (KartSpot, Drivers, Booth) = (LobbyKart, null, null);
             Showcase = false;
             InLobby = behind == Behind.Lobby;
             progress = null;
+            loading = null;
             root.SetActive(true);
             if (screen) UnityEngine.Object.Destroy(screen.gameObject);
             if (background) UnityEngine.Object.Destroy(background);
@@ -130,14 +138,14 @@ namespace KartClient
             goBack = backTo;
             bar.SetActive(title != null);
             back.SetActive(backTo != null && title != null);
-            heading.text = title ?? "";
+            heading.Literal(literal).text = title ?? "";
             heading.rectTransform.anchoredPosition = new Vector2(backTo != null ? Left + 98 : Left, 0);
             return screen;
         }
 
         static void Art(RectTransform cover)
         {
-            var texture = Resources.Load<Texture2D>("ui_loading");
+            var texture = KartBase.Art.Load<Texture2D>("ui_loading");
             if (texture)
             {
                 var art = At("Art", cover, Center, Vector2.zero, Vector2.zero).gameObject.AddComponent<RawImage>();
@@ -219,6 +227,9 @@ namespace KartClient
                 Round(progress, new Color(1, 0.95f, 0.5f), YellowDeep, 5);
                 step = Label("", screen, Bottom, new Vector2(0, 14), new Vector2(1000, 40), 25, TextAnchor.MiddleCenter, Color.white).Outlined(new Color(0.05f, 0.12f, 0.3f, 0.8f), 1.5f);
             }
+            // During initial startup Kart.Base still owns confirmation and retry.
+            if (!loading && !DriftLoading.Starting) loading = DriftLoading.Attach(screen);
+            if (loading) loading.Set(text, done);
             progress.anchorMax = new Vector2(Mathf.Max(0.02f, done), 1);
             step.text = text;
         }
@@ -236,6 +247,7 @@ namespace KartClient
             Push(screen, "继续比赛", TopLeft, new Vector2(Left, -150), new Vector2(360, 104), Look.Main, 40, () => Resume?.Invoke());
             Push(screen, "重新开始", TopLeft, new Vector2(Left, -280), new Vector2(360, 88), Look.Second, 34, () => Restart?.Invoke());
             Push(screen, "返回大厅", TopLeft, new Vector2(Left, -392), new Vector2(360, 88), Look.Second, 34, () => Home?.Invoke());
+            if (touch) Push(screen, "自定义按键", TopLeft, new Vector2(Left, -504), new Vector2(360, 88), Look.Second, 34, () => ShowTouchLayout(ShowPause));
             Controls(new Vector2(1, 1), new Vector2(-Left, -130));
         }
 
@@ -246,6 +258,13 @@ namespace KartClient
             Push(screen, "继续比赛", TopLeft, new Vector2(Left, -150), new Vector2(360, 104), Look.Main, 40, stay);
             Push(screen, "退出比赛", TopLeft, new Vector2(Left, -280), new Vector2(360, 88), Look.Second, 34, leave);
             Controls(new Vector2(1, 1), new Vector2(-Left, -130));
+        }
+
+        internal void ShowTouchLayout(Action returnTo)
+        {
+            var page = Begin(null, returnTo, Behind.Page);
+            EditingTouch = true;
+            TouchLayoutEditor.Open(page, returnTo);
         }
 
         public void ShowControls()
@@ -263,8 +282,9 @@ namespace KartClient
                 float y = -82 - i * 75;
                 var plate = At("Key", card, TopLeft, new Vector2(28, y), new Vector2(170, 54));
                 Round(plate, new Color(0.3f, 0.4f, 0.66f), Navy, 10);
-                Label(keys[i].Item1, plate, Center, Vector2.zero, plate.sizeDelta, 25, TextAnchor.MiddleCenter, Color.white);
-                Label(keys[i].Item2, card, TopLeft, new Vector2(224, y), new Vector2(390, 54), 27, TextAnchor.MiddleLeft, Ink);
+                bool wheel = i == 0 && touch && TouchPad.WheelEnabled;
+                Label(wheel ? "方向盘" : keys[i].Item1, plate, Center, Vector2.zero, plate.sizeDelta, 25, TextAnchor.MiddleCenter, Color.white);
+                Label(wheel ? "拖动转向，松手回正" : keys[i].Item2, card, TopLeft, new Vector2(224, y), new Vector2(390, 54), 27, TextAnchor.MiddleLeft, Ink);
                 if (i + 1 < keys.Length) Shape(At("Line", card, TopLeft, new Vector2(28, y - 64), new Vector2(584, 1.5f)), new Color(0.3f, 0.4f, 0.7f, 0.18f), new Color(0.3f, 0.4f, 0.7f, 0.18f));
             }
         }

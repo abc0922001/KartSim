@@ -25,8 +25,7 @@ namespace KartClient
             ["bokbulbokSpeedIndi"] = ("rpSpeed", "individual", 7), ["bokbulbokItemNewItemIndi"] = ("rpItem", "individual", 7), ["flagTeam"] = ("flagTeam", "team", 7),
         };
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        static void Register() => Parts.NewLobby = () => new Lobby();
+        internal static void Register() => Parts.NewLobby = () => new Lobby();
 
         [DefaultExecutionOrder(-1000)]
         sealed class Pump : MonoBehaviour
@@ -65,6 +64,7 @@ namespace KartClient
         public async Awaitable Open(string address, string token, string nickname, RoomEquipment equipment)
         {
             Close();
+            if (await KartBase.Updates.Newer()) throw new LobbyException("CLIENT_UPDATE_REQUIRED");
             origin = OriginOf(address);
             (this.token, this.nickname, worn) = (token, nickname, equipment);
             if (pump == null)
@@ -204,11 +204,13 @@ namespace KartClient
             await AskWearing(message);
         }
 
-        public async Awaitable Join(string roomId, string password)
+        public async Awaitable Join(string roomId, string password, string invitedBy = null)
         {
             while (forsaking > 0) await Awaitable.NextFrameAsync();  // its late "left" would end the new stay
             departed.Remove(roomId);
-            await AskWearing(new JObject { ["type"] = "join", ["roomId"] = roomId, ["password"] = password ?? "" });
+            var request = new JObject { ["type"] = "join", ["roomId"] = roomId, ["password"] = password ?? "" };
+            if (!string.IsNullOrEmpty(invitedBy)) request["invitedBy"] = invitedBy;
+            await AskWearing(request);
         }
 
         JObject OfRoom(string type, JObject fields = null)
@@ -292,7 +294,7 @@ namespace KartClient
                     Hear(message);
                     break;
                 case "left":
-                    Left((string)message["roomId"], message["requestId"] != null, home, message["tierSeason"] != null ? (string)message["code"] ?? "" : null);
+                    Left(message, home);
                     break;
                 case "race-host" when home:
                     EnterRace(message);
@@ -384,9 +386,9 @@ namespace KartClient
             race?.Hear(line);
         }
 
-        /// <summary>`tier`: a match of the 等级赛 is over, or could not begin for this reason.</summary>
-        void Left(string roomId, bool asked, bool home, string tier)
+        void Left(JObject message, bool home)
         {
+            string roomId = (string)message["roomId"];
             if (roomId == nodeRoom)
             {
                 DropNode();
@@ -394,8 +396,9 @@ namespace KartClient
             }
             if (Room?.roomId != roomId) return;
             departed.Add(roomId);
-            if (tier != null) Gone(tier == "" ? null : Tell(tier));
-            else if (asked) { Gone(null); Said?.Invoke("已返回多人大厅。", false); }
+            string code = (string)message["code"];
+            if (message["tierSeason"] != null || code == "ROOM_IDLE_TIMEOUT") Gone(string.IsNullOrEmpty(code) ? null : Tell(code));
+            else if (message["requestId"] != null) { Gone(null); Said?.Invoke("已返回多人大厅。", false); }
             else Gone("你已被移出房间。");
         }
 

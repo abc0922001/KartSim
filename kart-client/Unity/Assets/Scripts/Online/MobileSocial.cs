@@ -82,7 +82,7 @@ namespace KartClient
             Framed(card, new Color(0.6f, 0.78f, 1), Color.white, new Color(0.89f, 0.93f, 1), 8, 2);
             if (pressed != null) { var ground = card.GetComponent<Slant>(); Clickable(ground, pressed); }
             Sign(card, new Vector2(0, 0.5f), new Vector2(16, 0), new Vector2(62, 62), "g-" + one.glove);
-            Label($"Lv.{one.level}  {one.nickname}", card, TopLeft, new Vector2(92, -10), new Vector2(card.sizeDelta.x - 106, 44), 28, TextAnchor.MiddleLeft, Ink).Fitted().supportRichText = false;
+            Label($"Lv.{one.level}  {one.nickname}", card, TopLeft, new Vector2(92, -10), new Vector2(card.sizeDelta.x - 106, 44), 28, TextAnchor.MiddleLeft, Ink).Literal().Fitted().supportRichText = false;
             Label(below, card, TopLeft, new Vector2(92, -54), new Vector2(card.sizeDelta.x - 106, 36), 23, TextAnchor.MiddleLeft, ink).Fitted().supportRichText = false;
         }
 
@@ -113,6 +113,33 @@ namespace KartClient
             var mark = At("Count", card, BottomRight, new Vector2(-12, 12), new Vector2(number > 9 ? 56 : 40, 40));
             Round(mark, Red, Red, 20);
             Label(number.ToString(), mark, Center, Vector2.zero, mark.sizeDelta, 25, TextAnchor.MiddleCenter, Color.white);
+        }
+
+        // Stay on the room page so that starts, kicks and departures still reach the player.
+        void InviteFriends()
+        {
+            if (!Free) return;
+            if (Room.members.Length >= Room.capacity) { Tell(Lobby.Tell("ROOM_FULL")); return; }
+            if (talks?.State == null) { Tell("好友聊天系统：正在连接，请稍后再试。"); return; }
+            var friends = talks.Groups().SelectMany(group => group.friends)
+                .Where(one => one.Here && !Room.members.Any(member => member.name == one.nickname)).ToArray();
+            if (friends.Length == 0) { Tell("暂无可邀请的在线好友。"); return; }
+            var card = Window("邀请好友", Over(shade, shade), new Vector2(890, Mathf.Min(page.rect.height - 60, 612)));
+            Grid(friends.Length, "", 92, 112, (row, i) =>
+            {
+                var friend = friends[i];
+                Rider(row, friend, "邀请游戏", Here, () => { Close(); InviteFriend(friend); });
+            }, left: 26, least: 400, into: card);
+        }
+
+        private protected virtual async Awaitable<bool> AcceptInvite(string words, Func<bool> current)
+        {
+            bool agreed = false;
+            var card = Ask("游戏邀请", words.Replace('|', '\n'), "加入游戏", () => agreed = true, "拒绝");
+            var window = dialog;
+            while (card && current()) await Awaitable.NextFrameAsync();
+            if (window && window == dialog) Close();
+            return agreed;
         }
 
         void ShowFriend(Contact one)
@@ -218,7 +245,7 @@ namespace KartClient
                     var room = talks.rooms[i];
                     var entry = At("Room", socialLive, TopLeft, new Vector2(Inner, -96 - i * high), new Vector2(wide, high - 8));
                     Clickable(room == now ? Round(entry, Sky, SkyDeep, 8) : Round(entry, Dark, Dark, 8), () => Pick(room));
-                    Label(room.nickname, entry, TopLeft, new Vector2(16, 0), new Vector2(wide - 70, high - 8), 27, TextAnchor.MiddleLeft, Color.white).Fitted().supportRichText = false;
+                    Label(room.nickname, entry, TopLeft, new Vector2(16, 0), new Vector2(wide - 70, high - 8), 27, TextAnchor.MiddleLeft, Color.white).Literal().Fitted().supportRichText = false;
                     if (room.unread > 0) Count(entry, room.unread);
                 }
                 string own = talks.State?.me.accountId, mine = talks.State?.me.nickname;
@@ -334,7 +361,7 @@ namespace KartClient
                 float from = x;
                 void Flush()
                 {
-                    if (run.Length > 0) Label(run.ToString(), content, TopLeft, new Vector2(from, -y), new Vector2(x - from, step), px, TextAnchor.MiddleLeft, ink).supportRichText = false;
+                    if (run.Length > 0) Label(run.ToString(), content, TopLeft, new Vector2(from, -y), new Vector2(x - from, step), px, TextAnchor.MiddleLeft, ink).Literal().supportRichText = false;
                     run.Clear();
                 }
                 foreach (string piece in Easel.Letters(text))
@@ -352,7 +379,7 @@ namespace KartClient
             foreach (var (from, text, ink) in lines)
             {
                 if (from != "") Words(from + " : ", from == own ? new Color(0.33f, 0.58f, 0.05f) : SkyDeep);
-                foreach (var (words, one) in SocialBook.Pieces(text))
+                foreach (var (words, one) in SocialBook.Pieces(from == "" ? GameLanguage.Translate(text) : text))
                 {
                     if (one == null) { Words(words, ink); continue; }
                     if (x + face > width - edge) Down();

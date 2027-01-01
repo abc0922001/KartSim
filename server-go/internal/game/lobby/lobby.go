@@ -81,14 +81,20 @@ type Recorder interface {
 	SaveAntiCheat(contract.AntiCheatReport)
 }
 
+// AccountClaim verifies a global lobby ticket against the current login
+// and claims its seat. The caller releases the account lock after publishing
+// the new player or handling the error, including on a refused claim.
+type AccountClaim func(context.Context, contract.PresenceClaimRequest, string) (unlock func(), err error)
+
 // Options configure a Lobby.
 type Options struct {
-	TierRating TierRating
-	NodeID     string
-	Clock      Clock
-	Presence   Presence
-	Tickets    Tickets
-	Recorder   Recorder
+	TierRating   TierRating
+	NodeID       string
+	Clock        Clock
+	Presence     Presence
+	ClaimAccount AccountClaim // global lobby only
+	Tickets      Tickets
+	Recorder     Recorder
 	// Ownership verifies that account players own the equipment they bring
 	// and race with (nil: not checked).
 	Ownership Ownership
@@ -162,10 +168,12 @@ type Client struct {
 	folded          string // names.Fold(name), for the duplicate check
 	accountID       string
 	gm              bool
+	onlineDevice    string // admin online list only
 	resourceVersion string
 	roomID          string
 	equipment       json.RawMessage
 	initial         *string
+	device          string // contract.DeviceMobile or ""
 
 	// ownership is the session's remembered equipment checks and its
 	// budget for new ones.
@@ -183,7 +191,17 @@ type Client struct {
 }
 
 // NewClient returns a connection that has not said hello yet.
-func NewClient(sink Sink) *Client { return &Client{sink: sink} }
+func NewClient(sink Sink) *Client { return NewClientWithMobileHint(sink, false) }
+
+// NewClientWithMobileHint keeps the browser's device class until hello
+// supplies a more specific value. Native desktop clients send neither.
+func NewClientWithMobileHint(sink Sink, mobile bool) *Client {
+	device := contract.DeviceDesktop
+	if mobile {
+		device = contract.DeviceMobile
+	}
+	return &Client{sink: sink, onlineDevice: device}
+}
 
 func (c *Client) emit(payload []byte) { c.sink.Text(payload) }
 
@@ -205,6 +223,7 @@ type Lobby struct {
 	clock        Clock
 	wall         func() time.Time
 	presence     Presence
+	claimAccount AccountClaim
 	tickets      Tickets
 	recorder     Recorder
 	ownership    Ownership
@@ -236,6 +255,8 @@ type Lobby struct {
 	clients map[string]*Client
 	pending map[*Client]pendingHello // hellos claiming presence
 	closed  bool
+	// A non-nil map means one timer is scheduled for all single-player waits.
+	soloDeadlines map[string]int64
 	// handoffs (RaceHost) maps the handed-off rooms to their IDs; claiming
 	// holds the claims in flight.
 	handoffs map[string]string
@@ -264,6 +285,7 @@ func New(opts Options) *Lobby {
 		clock:        opts.Clock,
 		wall:         opts.WallClock,
 		presence:     opts.Presence,
+		claimAccount: opts.ClaimAccount,
 		tickets:      opts.Tickets,
 		recorder:     opts.Recorder,
 		ownership:    opts.Ownership,
@@ -350,7 +372,7 @@ func (l *Lobby) Online() ([]contract.OnlinePlayer, int) {
 	players := make([]contract.OnlinePlayer, 0, len(l.clients))
 	for _, c := range l.clients {
 		player := contract.OnlinePlayer{PlayerID: c.playerID, Name: c.name, AccountID: c.accountID,
-			Lobby: c.lobbyHeld}
+			Lobby: c.lobbyHeld, Device: c.onlineDevice}
 		if r := l.rooms[c.roomID]; r != nil {
 			player.Room = r.name
 			if r.away != nil && r.away.node.Name != "" {
@@ -390,7 +412,7 @@ func (l *Lobby) Racing() int {
 func (l *Lobby) Admitted(c *Client) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return c.playerID != ""
+	return c.playerID != "" && l.clients[c.playerID] == c
 }
 
 // Handle runs one command for c (the Java LobbyService.handle). Rejections
@@ -408,6 +430,9 @@ func (l *Lobby) Handle(ctx context.Context, c *Client, in Request) (Reply, error
 	typ, err := in.text("type", 1, 40)
 	if err == nil && typ != "hello" && c.playerID == "" {
 		err = fail(http.StatusBadRequest, "HELLO_REQUIRED")
+	}
+	if c.playerID != "" && l.clients[c.playerID] != c {
+		err = fail(http.StatusUnauthorized, "SESSION_REPLACED")
 	}
 	if c.kicked {
 		err = errCheatDetected()
@@ -504,7 +529,13 @@ func (l *Lobby) dispatch(c *Client, typ string, in Request, check *ownershipChec
 func (l *Lobby) Disconnect(c *Client) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if c.playerID == "" {
+	l.disconnect(c)
+}
+
+// disconnect removes the seat synchronously. A late socket cleanup after
+// replacement must never remove another player's seat or release it twice.
+func (l *Lobby) disconnect(c *Client) {
+	if c.playerID == "" || l.clients[c.playerID] != c {
 		return
 	}
 	l.removeTier(c, "")
@@ -516,6 +547,35 @@ func (l *Lobby) Disconnect(c *Client) {
 		l.presence.Release(contract.PresenceReleaseRequest{
 			NodeID: l.nodeID, PlayerID: c.playerID, Name: c.name, AccountID: c.accountID})
 	}
+}
+
+// ReplaceAccount ends a previous login immediately, even if its socket
+// is unresponsive. The data service first marks its old Redis claims.
+func (l *Lobby) ReplaceAccount(accountID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.replaceAccount(accountID)
+}
+
+func (l *Lobby) accountClient(accountID string) *Client {
+	if accountID != "" {
+		for _, c := range l.clients {
+			if c.accountID == accountID {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+func (l *Lobby) replaceAccount(accountID string) bool {
+	old := l.accountClient(accountID)
+	if old == nil {
+		return false
+	}
+	old.Close(ConflictCloseCode, ConflictCloseReason)
+	l.disconnect(old)
+	return true
 }
 
 // Close code and reason of a session whose nickname claim another node took
@@ -554,14 +614,16 @@ func (l *Lobby) Evict(playerIDs []string) int {
 // admitted is a hello that passed every local check and waits for the
 // cluster-wide nickname claim.
 type admitted struct {
-	gm        bool
-	playerID  string
-	name      string
-	accountID string
-	guest     bool
-	version   string
-	equipment json.RawMessage
-	initial   *string
+	loginNonce string // only a global lobby account claim can replace a seat
+	gm         bool
+	playerID   string
+	name       string
+	accountID  string
+	guest      bool
+	version    string
+	equipment  json.RawMessage
+	initial    *string
+	device     string
 	// lobbyHeld: a global lobby ticket (handoff.go); use is its
 	// ticket.UseRace or ticket.UseCity, handoff the room a race ticket names.
 	lobbyHeld bool
@@ -602,14 +664,20 @@ func (l *Lobby) hello(ctx context.Context, c *Client, in Request) (Reply, error)
 	case ad.use == ticket.UseRace:
 		claimErr = l.ensureHandoff(ctx, ad.handoff)
 	case !ad.lobbyHeld:
-		claimErr = l.presence.Claim(ctx, contract.PresenceClaimRequest{
-			NodeID: l.nodeID, PlayerID: ad.playerID, Name: ad.name, Guest: ad.guest,
-			AccountID: ad.accountID})
+		req := contract.PresenceClaimRequest{NodeID: l.nodeID, PlayerID: ad.playerID,
+			Name: ad.name, Guest: ad.guest, AccountID: ad.accountID}
+		if ad.loginNonce != "" {
+			var unlock func()
+			unlock, claimErr = l.claimAccount(ctx, req, ad.loginNonce)
+			defer unlock()
+		} else {
+			claimErr = l.presence.Claim(ctx, req)
+		}
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.pending, c)
+	defer delete(l.pending, c)
 	if claimErr != nil {
 		if rejected, ok := apierr.As(claimErr); ok {
 			return Reply{}, rejected
@@ -628,6 +696,11 @@ func (l *Lobby) hello(ctx context.Context, c *Client, in Request) (Reply, error)
 		// A second session of the same lobby player.
 		return Reply{}, fail(http.StatusConflict, "ACCOUNT_ONLINE")
 	}
+	if ad.lobbyHeld && ad.accountID != "" {
+		if err := l.checkNodeReplacement(ctx, ad); err != nil {
+			return Reply{}, err
+		}
+	}
 	c.playerID = ad.playerID
 	c.name = ad.name
 	c.folded = names.Fold(ad.name)
@@ -636,6 +709,7 @@ func (l *Lobby) hello(ctx context.Context, c *Client, in Request) (Reply, error)
 	c.resourceVersion = ad.version
 	c.equipment = ad.equipment
 	c.initial = ad.initial
+	c.device = ad.device
 	c.lobbyHeld = ad.lobbyHeld
 	var then []byte
 	if ad.use == ticket.UseRace {
@@ -645,6 +719,15 @@ func (l *Lobby) hello(ctx context.Context, c *Client, in Request) (Reply, error)
 			return Reply{}, err
 		}
 		then = snapshot
+	}
+	// An unknown or malformed hint never prevents joining.
+	if raw, ok := in.get("device"); ok {
+		if device, _ := decodeString(raw); device == contract.DeviceMobile || device == contract.DeviceDesktop {
+			c.onlineDevice = device
+		}
+	}
+	if ad.loginNonce != "" || ad.lobbyHeld && !ad.guest {
+		l.replaceAccount(ad.accountID)
 	}
 	l.clients[c.playerID] = c
 	return Reply{body: obj{
@@ -686,7 +769,9 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 	if err != nil {
 		return ad, err
 	}
-	if len(l.clients)+len(l.pending) >= l.maxPlayers {
+	// A replacement consumes no extra seat, even when the lobby is full.
+	full := len(l.clients)+len(l.pending) >= l.maxPlayers
+	if full && l.claimAccount == nil && l.raceHost == nil {
 		return ad, fail(http.StatusServiceUnavailable, "SERVER_FULL")
 	}
 	if l.busy != nil && l.busy() {
@@ -700,6 +785,9 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 	if err != nil {
 		return ad, err
 	}
+	if full && (claims.Guest || (l.claimAccount == nil && !lobbyTicket(claims)) || !l.accountOnline(claims.AccountID)) {
+		return ad, fail(http.StatusServiceUnavailable, "SERVER_FULL")
+	}
 	if lobbyTicket(claims) {
 		// From the global lobby: it checked the account and holds the name.
 		if l.raceHost == nil || !playerIDPattern.MatchString(claims.PlayerID) ||
@@ -710,7 +798,10 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 		ad.lobbyHeld, ad.use, ad.handoff = true, claims.Use, claims.Handoff
 		ad.guest, ad.name, ad.accountID = claims.Guest, claims.Nickname, claims.AccountID
 		ad.gm = !claims.Guest && claims.GM
-		if l.nameTaken(ad.name) || (ad.accountID != "" && l.accountOnline(ad.accountID)) {
+		if ad.guest && ad.accountID != "" {
+			return ad, fail(http.StatusUnauthorized, "TICKET_INVALID")
+		}
+		if l.nameTaken(ad.name, ad.accountID) || l.clients[claims.PlayerID] != nil {
 			return ad, fail(http.StatusConflict, "ACCOUNT_ONLINE")
 		}
 		if raw, present := in.get("equipment"); validEquipment(raw, present) {
@@ -719,6 +810,7 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 		if ad.initial, err = in.optionalText("initial", 64); err != nil {
 			return ad, err
 		}
+		ad.device = helloDevice(in)
 		ad.playerID, ad.version = claims.PlayerID, version
 		return ad, nil
 	}
@@ -736,14 +828,18 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 		ad.accountID = claims.AccountID
 		ad.gm = claims.GM
 	}
-	if l.nameTaken(ad.name) {
+	var replacing string
+	if l.claimAccount != nil && ad.accountID != "" && !ad.guest {
+		replacing, ad.loginNonce = ad.accountID, claims.Nonce
+	}
+	if l.nameTaken(ad.name, replacing) {
 		return ad, fail(http.StatusConflict, "NICKNAME_TAKEN")
 	}
 	// Not in Java: one session per account. Nicknames alone do not ensure
 	// it (an account renamed while connected could say hello again), and
 	// two seats of one account would race and be rewarded twice. The data
 	// service enforces the same cluster-wide (PresenceClaimRequest.AccountID).
-	if ad.accountID != "" && l.accountOnline(ad.accountID) {
+	if replacing == "" && ad.accountID != "" && l.accountOnline(ad.accountID) {
 		return ad, fail(http.StatusConflict, "ACCOUNT_ONLINE")
 	}
 	if raw, present := in.get("equipment"); validEquipment(raw, present) {
@@ -752,9 +848,21 @@ func (l *Lobby) admit(c *Client, in Request) (admitted, error) {
 	if ad.initial, err = in.optionalText("initial", 64); err != nil {
 		return ad, err
 	}
+	ad.device = helloDevice(in)
 	ad.playerID = newUUID()
 	ad.version = version
 	return ad, nil
+}
+
+// helloDevice reads the hello's optional "device" (not in Java). Only
+// contract.DeviceMobile means something; anything else is ignored, so a
+// later client's values do not lock it out.
+func helloDevice(in Request) string {
+	raw, _ := in.get("device")
+	if device, _ := decodeString(raw); device == contract.DeviceMobile {
+		return device
+	}
+	return ""
 }
 
 // ticketField reads the hello ticket: missing or null is TICKET_REQUIRED,
@@ -771,18 +879,19 @@ func ticketField(in Request) (string, error) {
 	return token, nil
 }
 
-// nameTaken is the Java equalsIgnoreCase scan over live names, including
+// nameTaken excludes only the signed account eligible for re-entry.
+// It is the Java equalsIgnoreCase scan over live names, including
 // names reserved by hellos still claiming presence. names.Fold is that rule
 // (strings.EqualFold is not: it keeps İ and ı apart from I and i).
-func (l *Lobby) nameTaken(name string) bool {
+func (l *Lobby) nameTaken(name, replacing string) bool {
 	folded := names.Fold(name)
 	for _, other := range l.clients {
-		if other.folded == folded {
+		if other.folded == folded && (replacing == "" || other.accountID != replacing) {
 			return true
 		}
 	}
 	for _, reserved := range l.pending {
-		if reserved.folded == folded {
+		if reserved.folded == folded && (replacing == "" || reserved.accountID != replacing) {
 			return true
 		}
 	}
@@ -792,10 +901,8 @@ func (l *Lobby) nameTaken(name string) bool {
 // accountOnline reports whether a live session, or a hello still claiming
 // presence, belongs to accountID.
 func (l *Lobby) accountOnline(accountID string) bool {
-	for _, other := range l.clients {
-		if other.accountID == accountID {
-			return true
-		}
+	if l.accountClient(accountID) != nil {
+		return true
 	}
 	for _, reserved := range l.pending {
 		if reserved.accountID == accountID {
@@ -851,8 +958,7 @@ func (l *Lobby) list(typ string, in Request) (obj, error) {
 	if privacy != nil && *privacy != "open" && *privacy != "locked" {
 		return nil, invalid("privacy")
 	}
-	total := 0
-	rooms := make([]obj, 0, 10)
+	var open, full, gaming []*room
 	for _, r := range l.order {
 		if r.gameplay != gameplay || competition.IsTier(gameplay) || (channel != nil && *channel != r.channelName) {
 			continue
@@ -860,10 +966,25 @@ func (l *Lobby) list(typ string, in Request) (obj, error) {
 		if privacy != nil && (*privacy == "locked") != (r.password != "") {
 			continue
 		}
-		if total >= page*10 && len(rooms) < 10 {
-			rooms = append(rooms, r.summary())
+		// Preserve creation order within each group, even for full rooms in a race.
+		switch {
+		case r.gaming():
+			gaming = append(gaming, r)
+		case len(r.members) >= r.capacity:
+			full = append(full, r)
+		default:
+			open = append(open, r)
 		}
-		total++
+	}
+	const pageSize = 10
+	rooms := make([]obj, 0, pageSize)
+	total := 0
+	for _, group := range [][]*room{open, full, gaming} {
+		offset := max(0, page*pageSize-total)
+		total += len(group)
+		for i := offset; i < len(group) && len(rooms) < pageSize; i++ {
+			rooms = append(rooms, group[i].summary())
+		}
 	}
 	return obj{{"type", "rooms"}, {"page", page}, {"total", total}, {"rooms", rooms}}, nil
 }
@@ -978,12 +1099,40 @@ func (l *Lobby) create(c *Client, in Request, check *ownershipCheck) (obj, error
 		team = 1
 	}
 	r.members = append(r.members, &member{playerID: c.playerID, name: c.name,
-		accountID: c.accountID, gm: c.gm, slot: 0, team: team, equipment: c.equipment, initial: c.initial})
+		accountID: c.accountID, gm: c.gm, slot: 0, team: team, equipment: c.equipment, initial: c.initial, device: c.device})
 	l.rooms[r.id] = r
 	l.order = append(l.order, r)
 	c.roomID = r.id
+	l.updateSoloWait(r)
 	l.saveRules(r)
 	return roomReply(r), nil
+}
+
+// allowDirectJoin is shared by invitations and the ordinary join command.
+func (l *Lobby) allowDirectJoin(r *room) error {
+	if competition.IsTier(r.gameplay) {
+		return fail(http.StatusForbidden, "TIER_MATCH_ONLY")
+	}
+	if p := competition.Special(r.gameplay); p != nil && !p.Open(l.wall().UnixMilli()) {
+		return rotationClosed()
+	}
+	if r.away != nil {
+		// Its members race on a game node; it opens again when they are back.
+		return errRoomRacing()
+	}
+	return nil
+}
+
+// joinSeat returns a negative slot if no seat is available, including
+// when the host has closed the remaining slots.
+func (r *room) joinSeat() (team, slot int) {
+	if len(r.members) >= r.capacity {
+		return 0, -1
+	}
+	if r.mode == "team" {
+		team = preferredTeam(r)
+	}
+	return team, availableSlot(r, team)
 }
 
 func (l *Lobby) join(c *Client, in Request, check *ownershipCheck) (obj, error) {
@@ -997,19 +1146,21 @@ func (l *Lobby) join(c *Client, in Request, check *ownershipCheck) (obj, error) 
 	if err != nil {
 		return nil, err
 	}
+	if in.has("invitedBy") {
+		from, err := in.text("invitedBy", 1, 64)
+		if err != nil {
+			return nil, err
+		}
+		if !l.hasRoomInvite(id, from, c.accountID) {
+			return nil, fail(http.StatusConflict, "INVITE_EXPIRED")
+		}
+	}
 	r, err := l.requireRoom(id)
 	if err != nil {
 		return nil, err
 	}
-	if competition.IsTier(r.gameplay) {
-		return nil, fail(http.StatusForbidden, "TIER_MATCH_ONLY")
-	}
-	if p := competition.Special(r.gameplay); p != nil && !p.Open(l.wall().UnixMilli()) {
-		return nil, rotationClosed()
-	}
-	if r.away != nil {
-		// Its members race on a game node; it opens again when they are back.
-		return nil, errRoomRacing()
+	if err := l.allowDirectJoin(r); err != nil {
+		return nil, err
 	}
 	// A racing room with space can be joined; the newcomer is not in the
 	// frozen roster and waits in the room until the race closes.
@@ -1027,28 +1178,20 @@ func (l *Lobby) join(c *Client, in Request, check *ownershipCheck) (obj, error) 
 	if r.password != supplied {
 		return nil, fail(http.StatusForbidden, "INVALID_PASSWORD")
 	}
-	if len(r.members) >= r.capacity {
-		return nil, fail(http.StatusBadRequest, "ROOM_FULL")
-	}
-	preferred := 0
-	if r.mode == "team" {
-		preferred = preferredTeam(r)
-	}
-	slot := availableSlot(r, preferred)
+	team, slot := r.joinSeat()
 	if slot < 0 {
 		return nil, fail(http.StatusBadRequest, "ROOM_FULL")
-	}
-	team := 0
-	if r.mode == "team" {
-		team = preferred
 	}
 	equipment := appliedEquipment(c, in)
 	if err := l.owns(check, c, c.accountID, equipment); err != nil {
 		return nil, err
 	}
+	for _, m := range r.members {
+		delete(m.invites, c.accountID)
+	}
 	c.equipment = equipment
 	r.members = append(r.members, &member{playerID: c.playerID, name: c.name,
-		accountID: c.accountID, gm: c.gm, slot: slot, team: team, equipment: c.equipment, initial: c.initial})
+		accountID: c.accountID, gm: c.gm, slot: slot, team: team, equipment: c.equipment, initial: c.initial, device: c.device})
 	c.roomID = r.id
 	r.revision++
 	l.broadcastRoom(r, c)
@@ -1214,6 +1357,7 @@ func allFinished(r *room) bool {
 
 func (l *Lobby) removeRoom(r *room) {
 	r.race.endCheat()
+	delete(l.soloDeadlines, r.id)
 	delete(l.rooms, r.id)
 	if i := slices.Index(l.order, r); i >= 0 {
 		l.order = slices.Delete(l.order, i, i+1)
@@ -1525,6 +1669,9 @@ func (l *Lobby) chat(c *Client, in Request, inRace bool) (obj, error) {
 	r.chatSequence++
 	message := obj{{"sequence", r.chatSequence}, {"playerId", c.playerID},
 		{"name", c.name}, {"text", text}}
+	if c.device != "" {
+		message = append(message, field{"device", c.device})
+	}
 	r.chat = append(r.chat, message)
 	if len(r.chat) > 32 {
 		r.chat = slices.Delete(r.chat, 0, 1)
@@ -2288,6 +2435,14 @@ func (l *Lobby) saveResults(r *room) {
 		LucciRate:  settledRate(rc.rates.Lucci),
 		FinishedAt: l.wall().UnixMilli(),
 	})
+	// The podium can stay open until the last racer returns. Keep its
+	// snapshot and the sequence numbers for late commands, but release
+	// simulation state after recording the distance, items and rewards.
+	rc.current, rc.progress = nil, nil
+	rc.items, rc.perfectStart, rc.lapTrailed = nil, nil, nil
+	rc.giantStates, rc.teamChargeSequences = nil, nil
+	rc.teamGaugeSequences, rc.teamGaugeTargets = nil, nil
+	rc.bravePositions, rc.braveCollisionAt = nil, nil
 }
 
 // settledRate is a rate race.rewards were shown with, for the settlement:
@@ -2646,6 +2801,7 @@ func availableSlot(r *room, team int) int {
 }
 
 func (l *Lobby) broadcastRoom(r *room, except *Client) {
+	l.updateSoloWait(r)
 	if r.away != nil {
 		// Its members follow the room on the game node until it is back.
 		return

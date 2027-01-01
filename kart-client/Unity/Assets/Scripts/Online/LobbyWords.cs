@@ -13,6 +13,7 @@ namespace KartClient
         /// <summary>The words for a refusal (errors.ts of the web client).</summary>
         public static string Tell(string code, JObject body = null) => code switch
         {
+            "CLIENT_UPDATE_REQUIRED" => "有新版本可用。请重新打开游戏完成更新后再联机。",
             "ACCOUNT_BANNED" => Banned(body),
             "ITEM_NOT_OWNED" when (string)body?["command"] == "ready" => "你的装备中有已过期或未拥有的物品，已换回默认装备。请在「选择赛车」中确认装备后再准备。",
             "ITEM_NOT_OWNED" when (string)body?["command"] == "start" => "有玩家的装备中有已过期或未拥有的物品，已取消其准备。请等待更换装备后再开始比赛。",
@@ -31,8 +32,10 @@ namespace KartClient
             "MEMBER_LEFT" => "有玩家在开赛前离开，本次开赛已取消。",
             "HOST_CANCELLED" => "房主已取消本次开赛。",
             "WRONG_PASSWORD" or "INVALID_PASSWORD" => "房间密码错误，请重新输入。",
+            "INVITE_EXPIRED" => "邀请已过期或好友已离开房间。",
             "ROOM_FULL" => "房间已满，请选择其他房间。",
             "ROOM_NOT_FOUND" => "房间已经关闭，请刷新列表。",
+            "ROOM_IDLE_TIMEOUT" => "房间连续 10 分钟只有你一人，已自动解散。",
             "TEAM_FULL" => "该队伍人数已满，请选择另一队。",
             "STALE_REVISION" => "房间刚刚发生变化，已刷新，请再操作一次。",
             "HOST_REQUIRED" => "只有房主可以执行此操作。",

@@ -9,7 +9,7 @@ using UnityEngine.Networking;
 
 namespace KartClient
 {
-#pragma warning disable 0649  // filled in by JsonUtility
+#pragma warning disable 0649  // filled in from server JSON
     [Serializable] public class AccountInfo { public string username, nickname; public bool admin; public long createdAt; }
     [Serializable] public class Progress { public int level, maxLevel; public long exp, levelExp, nextLevelExp; public string glove, gloveName; }
     [Serializable] public class Wallet { public long coupon, lucci, koin; }
@@ -73,6 +73,12 @@ namespace KartClient
             "REGISTRATION_CLOSED" => "服务器没有开放注册",
             "INVALID_INVITE" => "邀请码不对，或这个服务器注册需要邀请码",
             "ACCOUNT_ONLINE" => "这个账号正在别处游戏",
+            "ACCOUNT_IN_USE" => "请先退出联机模式，并确认家园内没有访客",
+            "ACCOUNT_PROTECTED" => "此账号受保护，无法自行删除",
+            "ACCOUNT_LINKED" => "请先处理车队、情侣关系及待领取的礼物",
+            "INVALID_CONFIRMATION" => "请重新确认删除",
+            "KART_PROTECTED" => "基础、装备、展示、锁定或探险中的车辆无法删除",
+            "GARAGE_CHANGED" => "仓库已变化，请重新打开仓库",
             "ACCOUNT_BANNED" => "账号已被封禁",
             "LOGIN_REQUIRED" => "登录已失效，请重新登录",
             "SESSION_REPLACED" => "这个账号在别处登录了，请重新登录",
@@ -104,7 +110,7 @@ namespace KartClient
     public sealed partial class Server
     {
         /// <summary>The one server this client plays on. Passwords travel to it, so it has to be https, but for one at home.</summary>
-        public const string Home = "https://kartweb.app";
+        public const string Home = KartBase.Home.Address;
         /// <summary>Where the login is kept; the development test keeps its own elsewhere.</summary>
         internal static string Place = "server";
         static string AddressKey => Place + ".address";
@@ -156,7 +162,7 @@ namespace KartClient
             using var request = new UnityWebRequest(Address + path, method) { downloadHandler = new DownloadHandlerBuffer(), timeout = 15, redirectLimit = 0 };
             if (body != null)
             {
-                request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body as string ?? JsonUtility.ToJson(body)));
+                request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body as string ?? JsonConvert.SerializeObject(body)));
                 request.SetRequestHeader("Content-Type", "application/json");
             }
             if (token != "") request.SetRequestHeader("Authorization", "Bearer " + token);
@@ -174,10 +180,13 @@ namespace KartClient
             throw refused;
         }
 
+        // For example the service sends expiresAt: null for a permanent item. The game uses zero.
+        static readonly JsonSerializerSettings responses = new() { NullValueHandling = NullValueHandling.Ignore };
+
         static T Read<T>(string text, bool required = true) where T : class
         {
-            try { if (JsonUtility.FromJson<T>(text) is { } value) return value; }
-            catch (ArgumentException) { }
+            try { if (JsonConvert.DeserializeObject<T>(text, responses) is { } value) return value; }
+            catch (Exception error) when (error is ArgumentException or JsonException) { }
             return required ? throw new ServerException("INVALID_RESPONSE", true) : null;
         }
 
@@ -241,7 +250,7 @@ namespace KartClient
         {
             var items = Read<Inventory>(await Ask("/api/inventory")).items;
             string text = await Ask("/api/account/profile");
-            Owned = items.ToList();
+            Owned = items?.ToList() ?? new();
             ReadProfile(text);
         }
 
